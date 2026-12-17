@@ -68,11 +68,24 @@ cp "$PROJECT_DIR/Sources/LoftApp/Resources/Info.plist" "$CONTENTS_DIR/Info.plist
 
 if [[ "$NO_SIGN" -eq 0 && -n "$SIGN_IDENTITY" ]]; then
     ENTITLEMENTS="$PROJECT_DIR/Sources/LoftApp/Resources/LoftApp.entitlements"
+    TIMESTAMP_FLAG="--timestamp"
+    if ! codesign --force --options runtime \
+        --sign "$SIGN_IDENTITY" \
+        --identifier "com.nocoo.loft.cli" \
+        "$TIMESTAMP_FLAG" \
+        "$MACOS_DIR/loft" 2>/dev/null; then
+        TIMESTAMP_FLAG="--timestamp=none"
+        codesign --force --options runtime \
+            --sign "$SIGN_IDENTITY" \
+            --identifier "com.nocoo.loft.cli" \
+            "$TIMESTAMP_FLAG" \
+            "$MACOS_DIR/loft"
+    fi
     codesign --force --options runtime \
         --sign "$SIGN_IDENTITY" \
         --identifier "com.nocoo.loft" \
         --entitlements "$ENTITLEMENTS" \
-        --timestamp \
+        "$TIMESTAMP_FLAG" \
         "$APP_BUNDLE"
     codesign --verify --deep --strict "$APP_BUNDLE"
 fi
