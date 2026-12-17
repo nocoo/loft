@@ -143,6 +143,9 @@ struct BuildContext {
         var unverified = false
 
         while cur > 1, !visited.contains(cur), let proc = byPID[cur], chain.count < 32 {
+            if !chain.isEmpty, roles[cur] == .selfSupervisor {
+                break
+            }
             visited.insert(cur)
             chain.append(cur)
             if proc.isUnverified { unverified = true }
@@ -155,11 +158,11 @@ struct BuildContext {
             cur = ppid
         }
 
-        for pid in chain.reversed() {
-            let role = roles[pid] ?? .normal
-            if role == .managedServiceRoot || role == .nonGuiLaunchdJobRoot {
-                return (pid, unverified)
-            }
+        if let authoritativeRoot = chain.first(where: {
+            let role = roles[$0] ?? .normal
+            return role == .managedServiceRoot || role == .nonGuiLaunchdJobRoot
+        }) {
+            return (authoritativeRoot, unverified)
         }
         if roles[triggerPID] == .launcherHost { return (triggerPID, unverified) }
 
