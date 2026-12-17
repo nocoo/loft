@@ -171,6 +171,7 @@ public struct ProcessNode: Sendable, Codable, Equatable, Identifiable {
     public let startTimeEpochUs: Int64
     public let name: String
     public let executablePath: String?
+    public let arguments: [String]
     public let commandLine: String
     public let cwd: String?
     public let footprintBytes: UInt64
@@ -188,6 +189,7 @@ public struct ProcessNode: Sendable, Codable, Equatable, Identifiable {
         startTimeEpochUs: Int64,
         name: String,
         executablePath: String?,
+        arguments: [String] = [],
         commandLine: String,
         cwd: String?,
         footprintBytes: UInt64,
@@ -204,6 +206,7 @@ public struct ProcessNode: Sendable, Codable, Equatable, Identifiable {
         self.startTimeEpochUs = startTimeEpochUs
         self.name = name
         self.executablePath = executablePath
+        self.arguments = arguments
         self.commandLine = commandLine
         self.cwd = cwd
         self.footprintBytes = footprintBytes
