@@ -240,22 +240,34 @@ extension LaunchAgentManager {
         let stoppingTx = transition.advancing(phase: .stoppingOld)
         try persistTransitionSnapshot(stoppingTx)
         let dummy = ServiceGroup(projectKey: service.id, section: .services, title: service.name, isOwnProject: true)
-        let outcome = try await terminator.stop(
-            group: dummy,
-            trees: stateReport.matchedTrees,
-            scope: .tree,
-            targetLabel: "id:\(service.id)",
-            config: config
-        )
+        let markedStopping = service.mode == .loft
+        if markedStopping {
+            try? runner.markStopping(serviceId: service.id)
+        }
+        let outcome: CloseOutcome
+        do {
+            outcome = try await terminator.stop(
+                group: dummy,
+                trees: stateReport.matchedTrees,
+                scope: .tree,
+                targetLabel: "id:\(service.id)",
+                config: config
+            )
+        } catch {
+            if markedStopping { try? runner.restoreRunningIfStopping(serviceId: service.id) }
+            throw error
+        }
         switch outcome {
         case .stopped, .dryRun:
             try? FileManager.default.removeItem(at: paths.pidStateURL(for: service.id))
         case let .portReassigned(port, ownerPIDs):
+            if markedStopping { try? runner.restoreRunningIfStopping(serviceId: service.id) }
             throw LoftError(
                 code: .portReassigned,
                 message: "Port \(port) reassigned to pid(s) \(ownerPIDs) during promote stop."
             )
         case let .gracefulTimeout(token, survivingPIDs):
+            if markedStopping { try? runner.restoreRunningIfStopping(serviceId: service.id) }
             let updated = stoppingTx.advancing(
                 phase: .stoppingOld,
                 survivingPIDs: survivingPIDs,
@@ -301,20 +313,26 @@ extension LaunchAgentManager {
                     kickstartIfStoppedAfterBootstrap(label: spec.label)
                 }
                 try serviceStore.upsert(updated)
+                clearPromoteArtifacts(spec)
             } catch {
                 let rolledBack = attemptPromoteRollback(
                     spec: spec,
                     bootstrappedByThisOp: didBootstrapThisOp,
                     expectedSHA256: plistDigest
                 )
-                if rolledBack {
-                    clearTransitionArtifacts(serviceId: spec.service.id, label: spec.label)
-                }
+                if rolledBack { clearPromoteArtifacts(spec) }
                 throw error
             }
         }
-        clearTransitionArtifacts(serviceId: spec.service.id, label: spec.label)
         return .promoted(service: updated, label: spec.label, plistPath: spec.plistURL.path, started: !spec.noStart)
+    }
+
+    private func clearPromoteArtifacts(_ spec: PromoteCommitSpec) {
+        clearTransitionArtifacts(
+            serviceId: spec.service.id,
+            label: spec.label,
+            operationId: spec.transition.operationId
+        )
     }
 
     private func kickstartIfStoppedAfterBootstrap(label: String) {
@@ -357,9 +375,16 @@ extension LaunchAgentManager {
         return clean
     }
 
-    func clearTransitionArtifacts(serviceId: String, label: String) {
+    func clearTransitionArtifacts(serviceId: String, label: String, operationId: String? = nil) {
         try? FileManager.default.removeItem(at: paths.transitionURL(for: serviceId))
-        try? FileManager.default.removeItem(at: paths.launchdOwnerMarkerURL(forLabel: label))
+        let markerURL = paths.launchdOwnerMarkerURL(forLabel: label)
+        if let operationId,
+           let data = try? Data(contentsOf: markerURL),
+           let marker = try? JSONDecoder().decode(LaunchdOwnerMarker.self, from: data),
+           marker.operationId != operationId {
+            return
+        }
+        try? FileManager.default.removeItem(at: markerURL)
     }
 
     func archiveOrDeleteOwnedPlist(

@@ -29,6 +29,7 @@ public struct LaunchAgentManager: Sendable {
     let executor: any LaunchctlExecuting
     let pathResolver: any ShellPathResolving
     let terminator: SafeTerminator
+    let runner: ManagedProcessRunner
     let uid: UInt32
     let allowCustomProfileLaunchd: Bool
 
@@ -37,6 +38,7 @@ public struct LaunchAgentManager: Sendable {
         executor: any LaunchctlExecuting = SystemLaunchctlExecutor(),
         pathResolver: any ShellPathResolving = ShellPathResolver(),
         terminator: SafeTerminator? = nil,
+        runner: ManagedProcessRunner? = nil,
         uid: UInt32 = getuid(),
         allowCustomProfileLaunchd: Bool = false
     ) {
@@ -44,6 +46,7 @@ public struct LaunchAgentManager: Sendable {
         self.executor = executor
         self.pathResolver = pathResolver
         self.terminator = terminator ?? SafeTerminator(paths: paths)
+        self.runner = runner ?? ManagedProcessRunner(paths: paths, pathResolver: pathResolver)
         self.uid = uid
         self.allowCustomProfileLaunchd = allowCustomProfileLaunchd
     }
@@ -264,7 +267,16 @@ public struct LaunchAgentManager: Sendable {
             wasLoaded: false,
             wasRunning: running
         )
-        try writeTransitionAndOwnerMarker(transition: transition, plistData: plistData)
+        try withServiceAndLaunchdLock(serviceId: request.service.id, label: label) {
+            if FileManager.default.fileExists(atPath: paths.launchdOwnerMarkerURL(forLabel: label).path)
+                || FileManager.default.fileExists(atPath: paths.transitionURL(for: request.service.id).path) {
+                throw LoftError(
+                    code: .indeterminate,
+                    message: "Pending transition or ownership marker exists for '\(label)'; reconcile first."
+                )
+            }
+            try writeTransitionAndOwnerMarker(transition: transition, plistData: plistData)
+        }
         if running {
             try await stopExistingForPromote(
                 service: request.service,
@@ -294,29 +306,15 @@ extension LaunchAgentManager {
         var updated = service
         updated.mode = .loft
         updated.launchd.plistPath = nil
-        let snapshot = buildDemoteTransition(
-            service: service,
-            updated: updated,
-            label: label,
-            plistPath: plistPath,
-            snapshot: launchdSnapshot
-        )
-        let snapshotData = plistPath.flatMap { try? Data(contentsOf: URL(fileURLWithPath: $0)) }
-        try writeTransitionAndOwnerMarker(
-            transition: snapshot,
-            plistData: snapshotData ?? Data()
-        )
-
         let spec = DemoteExecutionSpec(
             service: service,
             updated: updated,
             label: label,
             plistPath: plistPath,
             deletePlist: deletePlist,
-            snapshot: snapshot
+            launchdSnapshot: launchdSnapshot
         )
         let plistResult = try executeDemoteLocked(spec: spec, serviceStore: serviceStore)
-        clearTransitionArtifacts(serviceId: service.id, label: label)
         return DemoteOutcome(
             service: updated,
             archivedPlistPath: plistResult.archivedPath,
@@ -330,12 +328,28 @@ extension LaunchAgentManager {
         let label: String
         let plistPath: String?
         let deletePlist: Bool
-        let snapshot: TransitionSnapshot
+        let launchdSnapshot: LaunchdSnapshot
     }
 
     private func executeDemoteLocked(spec: DemoteExecutionSpec, serviceStore: ServiceStore) throws -> PlistDisposition {
-        var current = spec.snapshot
-        return try withServiceAndLaunchdLock(serviceId: spec.service.id, label: spec.label) {
+        try withServiceAndLaunchdLock(serviceId: spec.service.id, label: spec.label) {
+            let markerURL = paths.launchdOwnerMarkerURL(forLabel: spec.label)
+            if FileManager.default.fileExists(atPath: markerURL.path)
+                || FileManager.default.fileExists(atPath: paths.transitionURL(for: spec.service.id).path) {
+                throw LoftError(
+                    code: .indeterminate,
+                    message: "Pending transition or ownership marker exists for '\(spec.label)'; reconcile first."
+                )
+            }
+            var current = buildDemoteTransition(
+                service: spec.service,
+                updated: spec.updated,
+                label: spec.label,
+                plistPath: spec.plistPath,
+                snapshot: spec.launchdSnapshot
+            )
+            let snapshotData = spec.plistPath.flatMap { try? Data(contentsOf: URL(fileURLWithPath: $0)) }
+            try writeTransitionAndOwnerMarker(transition: current, plistData: snapshotData ?? Data())
             if current.wasLoaded {
                 try runLaunchctl(["bootout", "gui/\(uid)/\(spec.label)"], failurePrefix: "launchctl bootout")
                 current = current.advancing(phase: .bootedOut)
@@ -352,11 +366,17 @@ extension LaunchAgentManager {
             }
             current = current.advancing(phase: .registryUpdated)
             try persistTransitionSnapshot(current)
-            return try archiveOrDeleteOwnedPlist(
+            let result = try archiveOrDeleteOwnedPlist(
                 service: spec.service,
                 plistPath: spec.plistPath,
                 deletePlist: spec.deletePlist
             )
+            clearTransitionArtifacts(
+                serviceId: spec.service.id,
+                label: spec.label,
+                operationId: current.operationId
+            )
+            return result
         }
     }
 

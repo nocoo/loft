@@ -170,22 +170,31 @@ extension CLIApplication {
         context: CLIRuntimeContext
     ) async throws {
         let dummy = ServiceGroup(projectKey: service.id, section: .services, title: service.name, isOwnProject: true)
-        if service.mode == .loft {
+        let marked = service.mode == .loft
+        if marked {
             try? context.runner.markStopping(serviceId: service.id)
         }
-        let outcome = try await context.terminator.stop(
-            group: dummy,
-            trees: report.matchedTrees,
-            scope: .tree,
-            targetLabel: "id:\(service.id)",
-            config: config.termination
-        )
+        let outcome: CloseOutcome
+        do {
+            outcome = try await context.terminator.stop(
+                group: dummy,
+                trees: report.matchedTrees,
+                scope: .tree,
+                targetLabel: "id:\(service.id)",
+                config: config.termination
+            )
+        } catch {
+            if marked { context.runner.finalizeStopping(serviceId: service.id, stopped: false) }
+            throw error
+        }
         switch outcome {
         case .stopped, .dryRun:
-            try? FileManager.default.removeItem(at: context.paths.pidStateURL(for: service.id))
+            if marked { context.runner.finalizeStopping(serviceId: service.id, stopped: true) }
         case let .portReassigned(port, owners):
+            if marked { context.runner.finalizeStopping(serviceId: service.id, stopped: false) }
             throw LoftError(code: .portReassigned, message: "Port \(port) reassigned to pid(s) \(owners).")
         case let .gracefulTimeout(token, _):
+            if marked { context.runner.finalizeStopping(serviceId: service.id, stopped: false) }
             throw LoftError(
                 code: .gracefulTimeout,
                 message: "Graceful stop timed out (forceToken=\(token.tokenId))."

@@ -57,8 +57,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let runningModeA = viewModel.services.filter { svc in
-            svc.mode == .loft
-                && (try? context.runner.readPidState(serviceId: svc.id))?.state == .running
+            guard svc.mode == .loft,
+                  let state = (try? context.runner.readPidState(serviceId: svc.id))?.state else { return false }
+            return state == .running || state == .stopping
         }
         guard !runningModeA.isEmpty else { return .terminateNow }
 

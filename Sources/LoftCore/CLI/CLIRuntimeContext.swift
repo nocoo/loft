@@ -78,7 +78,12 @@ public struct CLIRuntimeContext: Sendable {
             launchdInspector: launchdInspector,
             terminator: terminator,
             runner: runner,
-            launchAgentManager: LaunchAgentManager(paths: paths, pathResolver: pathResolver, terminator: terminator),
+            launchAgentManager: LaunchAgentManager(
+                paths: paths,
+                pathResolver: pathResolver,
+                terminator: terminator,
+                runner: runner
+            ),
             caddyClient: caddyClient,
             socketClient: ControlSocketClient(paths: paths, clock: clock),
             pathResolver: pathResolver,

@@ -73,20 +73,32 @@ extension CLIApplication {
             return earlyResult
         }
         let hit = prepared.hit
-        if !opts.dryRun, opts.singlePid == nil, let svc = hit.serviceDefinition, svc.mode == .loft {
-            try? context.runner.markStopping(serviceId: svc.id)
+        let markedSvcID = (!opts.dryRun && opts.singlePid == nil && hit.serviceDefinition?.mode == .loft)
+            ? hit.serviceDefinition?.id : nil
+        if let svcID = markedSvcID {
+            try? context.runner.markStopping(serviceId: svcID)
         }
 
         let scope: CloseScope = opts.singlePid.map { .singlePid($0) } ?? .tree
-        let outcome = try await context.terminator.stop(
-            group: hit.group,
-            trees: hit.trees,
-            scope: scope,
-            targetLabel: hit.targetLabel,
-            config: prepared.env.config.termination,
-            timeoutOverrideSec: opts.timeoutSec,
-            dryRun: opts.dryRun
-        )
+        let outcome: CloseOutcome
+        do {
+            outcome = try await context.terminator.stop(
+                group: hit.group,
+                trees: hit.trees,
+                scope: scope,
+                targetLabel: hit.targetLabel,
+                config: prepared.env.config.termination,
+                timeoutOverrideSec: opts.timeoutSec,
+                dryRun: opts.dryRun
+            )
+        } catch {
+            if let svcID = markedSvcID { context.runner.finalizeStopping(serviceId: svcID, stopped: false) }
+            throw error
+        }
+        if let svcID = markedSvcID {
+            let didStop: Bool = if case .stopped = outcome { true } else { false }
+            context.runner.finalizeStopping(serviceId: svcID, stopped: didStop)
+        }
         return try formatStopOutcome(outcome, json: json, date: context.clock.nowDate())
     }
 

@@ -1,47 +1,6 @@
 import LoftCore
 import SwiftUI
 
-private enum CommandTokenizer {
-    static func format(_ args: [String]) -> String {
-        args.map { arg in
-            if arg.contains(where: { $0.isWhitespace || $0 == "\"" || $0 == "'" }) {
-                let escaped = arg.replacingOccurrences(of: "\"", with: "\\\"")
-                return "\"\(escaped)\""
-            }
-            return arg
-        }.joined(separator: " ")
-    }
-
-    static func parse(_ input: String) -> [String] {
-        var result: [String] = []
-        var current = ""
-        var quote: Character?
-        var escaping = false
-
-        for ch in input {
-            if escaping {
-                current.append(ch)
-                escaping = false
-            } else if ch == "\\" && quote != "'" {
-                escaping = true
-            } else if let activeQuote = quote {
-                if ch == activeQuote { quote = nil } else { current.append(ch) }
-            } else if ch == "\"" || ch == "'" {
-                quote = ch
-            } else if ch.isWhitespace {
-                if !current.isEmpty {
-                    result.append(current)
-                    current = ""
-                }
-            } else {
-                current.append(ch)
-            }
-        }
-        if !current.isEmpty { result.append(current) }
-        return result
-    }
-}
-
 struct SaveServiceSheetView: View {
     let group: ServiceGroup
     @Bindable var viewModel: LoftViewModel

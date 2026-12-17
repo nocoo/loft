@@ -134,6 +134,10 @@ public actor ScanCoordinator {
         }
     }
 
+    private static func activeManagedPIDs(_ pidStates: [String: RuntimePidState]) -> Set<Int32> {
+        Set(pidStates.values.compactMap { ($0.state == .running || $0.state == .stopping) ? $0.pid : nil })
+    }
+
     private func executeScan(
         config: LoftConfig,
         services: [ServiceDefinition],
@@ -148,7 +152,7 @@ public actor ScanCoordinator {
             nowNs: nowNs
         )
 
-        let managedPIDs = Set(pidStates.values.compactMap { $0.state == .running ? $0.pid : nil })
+        let managedPIDs = Self.activeManagedPIDs(pidStates)
         let launchdPIDs = Set(cachedLaunchd.jobsByPID.keys)
         let hints = ProcessBoundaryHints(
             managedRootPIDs: managedPIDs,

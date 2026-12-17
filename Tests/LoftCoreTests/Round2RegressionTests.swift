@@ -127,7 +127,7 @@ final class Round2RegressionTests: XCTestCase {
         }
     }
 
-    func testPromoteBootstrapFailureDoesNotBootoutForeignAndDemoteBootoutFailureStopsReconcile() async throws {
+    func testPromoteBootstrapFailureDoesNotBootoutForeign() async throws {
         let exec = R2Launchctl()
         exec.failCommands.insert("bootstrap")
         let mgr = LaunchAgentManager(
@@ -155,26 +155,57 @@ final class Round2RegressionTests: XCTestCase {
             XCTFail("Expected bootstrap failure")
         } catch {}
         XCTAssertFalse(exec.calls.contains(["bootout", "gui/501/com.loft.service.p1"]))
+    }
 
+    func testDemoteReconcileChecksMarkerBeforeBootoutAndRejectsExistingMarker() throws {
+        let exec = R2Launchctl()
+        let mgr = LaunchAgentManager(
+            paths: paths,
+            executor: exec,
+            pathResolver: R2Resolver(),
+            uid: 501,
+            allowCustomProfileLaunchd: true
+        )
+        let store = ServiceStore(paths: paths)
+        let svc = ServiceDefinition(id: "p1", name: "P1", mode: .loft, cwd: tmpDir.path, command: ["bun"])
+        try store.create(svc)
+        let demotePlist = paths.userLaunchAgentsDir.appendingPathComponent("com.loft.service.p1.plist")
+        let demoteData = Data("plist-p1".utf8)
+        try demoteData.write(to: demotePlist)
         exec.failCommands = ["bootout"]
         exec.listStdout = "PID\tStatus\tLabel\n400\t0\tcom.loft.service.p1\n"
         var ldSvc = svc
         ldSvc.mode = .launchd
-        ldSvc.launchd = LaunchdConfig(label: "com.loft.service.p1", plistPath: "/tmp/p1.plist", ownedByLoft: true)
+        ldSvc.launchd = LaunchdConfig(
+            label: "com.loft.service.p1",
+            plistPath: demotePlist.path,
+            ownedByLoft: true
+        )
         let demTx = TransitionSnapshot(
             operationId: "op-dem",
             direction: .demote,
             serviceId: "p1",
             targetLabel: "com.loft.service.p1",
-            targetPlistPath: "/tmp/p1.plist",
+            targetPlistPath: demotePlist.path,
             originConfigDir: paths.configDir.path,
             previousService: ldSvc,
             phase: .registryUpdated,
             wasLoaded: true,
             wasRunning: true
         )
-        try mgr.writeTransitionAndOwnerMarker(transition: demTx, plistData: Data())
+        try mgr.writeTransitionAndOwnerMarker(transition: demTx, plistData: demoteData)
+        let avail = LaunchdSnapshot(availability: .available, jobsByPID: [:], jobsByLabel: [:])
+        XCTAssertThrowsError(
+            try mgr.demote(service: ldSvc, deletePlist: false, launchdSnapshot: avail, serviceStore: store)
+        )
         XCTAssertThrowsError(try mgr.reconcilePendingTransition(serviceId: "p1", serviceStore: store))
+
+        exec.calls.removeAll()
+        exec.failCommands.removeAll()
+        try Data("tampered".utf8).write(to: demotePlist)
+        let partial = try mgr.reconcilePendingTransition(serviceId: "p1", serviceStore: store)
+        if case .partialRecovery = partial {} else { XCTFail("Expected partialRecovery on plist mismatch") }
+        XCTAssertFalse(exec.calls.contains { $0.first == "bootout" })
     }
 
     func testMonotonicGenerationAndMarkStoppingWithReaper() throws {
@@ -271,4 +302,164 @@ final class Round2RegressionTests: XCTestCase {
         _ = await (first, forced)
         XCTAssertGreaterThanOrEqual(vm.latestGeneration, 1)
     }
+}
+
+final class Round3RegressionTests: XCTestCase {
+    private var tmpDir = URL(fileURLWithPath: "/tmp")
+    private var paths = ConfigPaths(
+        configDir: URL(fileURLWithPath: "/tmp/c"),
+        logDir: URL(fileURLWithPath: "/tmp/l"),
+        globalLaunchdLockDir: URL(fileURLWithPath: "/tmp/g"),
+        userLaunchAgentsDir: URL(fileURLWithPath: "/tmp/la"),
+        isCustomProfile: true
+    )
+
+    override func setUpWithError() throws {
+        tmpDir = URL(fileURLWithPath: "/tmp/loft-r3-\(UUID().uuidString.prefix(6))")
+        paths = ConfigPaths(
+            configDir: tmpDir.appendingPathComponent("cfg"),
+            logDir: tmpDir.appendingPathComponent("logs"),
+            globalLaunchdLockDir: tmpDir.appendingPathComponent("gl"),
+            userLaunchAgentsDir: tmpDir.appendingPathComponent("la"),
+            isCustomProfile: true
+        )
+        try FileManager.default.createDirectory(at: paths.userLaunchAgentsDir, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: tmpDir)
+    }
+
+    func testCommandTokenizerLosslessRoundTripForEdgeCases() {
+        let samples: [[String]] = [
+            ["bun", "run", "dev"],
+            ["node", "-e", "a b", "a\\b", "", "\\d+", "a'b", "c\"d", ""]
+        ]
+        for argv in samples {
+            let formatted = CommandTokenizer.format(argv)
+            let parsed = CommandTokenizer.parse(formatted)
+            XCTAssertEqual(parsed, argv, "Failed round-trip for \(argv) -> \(formatted)")
+        }
+        XCTAssertEqual(CommandTokenizer.parse("a\\\\b \"\" '' \\d+"), ["a\\b", "", "", "d+"])
+    }
+
+    func testStoppingStatePreservesIdentityDuplicateGuardAndFailureRestore() async throws {
+        let liveProc = Process()
+        liveProc.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        liveProc.arguments = ["10"]
+        try liveProc.run()
+        defer { if liveProc.isRunning { liveProc.terminate(); liveProc.waitUntilExit() } }
+        let spawner = R2Spawner()
+        spawner.pids = [liveProc.processIdentifier]
+        let runner = ManagedProcessRunner(paths: paths, spawner: spawner, pathResolver: R2Resolver())
+        let svc = ServiceDefinition(id: "st1", name: "ST1", mode: .loft, cwd: tmpDir.path, command: ["sleep", "10"])
+        let state = try runner.start(service: svc, config: .default, owner: "cli")
+        try runner.markStopping(serviceId: "st1")
+
+        let rawProc = RawProcessInfo(
+            pid: liveProc.processIdentifier,
+            ppid: 1,
+            pgid: liveProc.processIdentifier,
+            uid: getuid(),
+            comm: "sleep",
+            startTimeEpochUs: state.startTimeEpochUs ?? 0,
+            executablePath: "/bin/sleep",
+            arguments: ["sleep", "10"],
+            cwd: tmpDir.path
+        )
+        let groups = ProcessTreeBuilder(config: .default).build(
+            processes: [rawProc],
+            launchdSnapshot: LaunchdSnapshot(availability: .available, jobsByPID: [:], jobsByLabel: [:]),
+            services: [svc],
+            pidStates: ["st1": try XCTUnwrap(try runner.readPidState(serviceId: "st1"))],
+            caddyRoutes: []
+        )
+        XCTAssertEqual(groups.first?.section, .services)
+        XCTAssertEqual(groups.first?.trees.first?.root.role, .managedServiceRoot)
+        XCTAssertThrowsError(try runner.start(service: svc, config: .default, owner: "cli"))
+        runner.finalizeStopping(serviceId: "st1", stopped: false)
+        XCTAssertEqual(try runner.readPidState(serviceId: "st1")?.state, .running)
+    }
+
+    func testPromoteMarksStoppingBeforeTerminate() async throws {
+        let sig = R2SignalMock()
+        let spawner = R2Spawner()
+        spawner.pids = [9101]
+        let runner = ManagedProcessRunner(
+            paths: paths,
+            spawner: spawner,
+            pathResolver: R2Resolver(),
+            identityChecker: sig
+        )
+        let mgr = LaunchAgentManager(
+            paths: paths,
+            executor: R2Launchctl(),
+            pathResolver: R2Resolver(),
+            terminator: SafeTerminator(paths: paths, signaler: sig, identityChecker: sig, clock: R2Clock()),
+            runner: runner,
+            uid: 501,
+            allowCustomProfileLaunchd: true
+        )
+        let store = ServiceStore(paths: paths)
+        let svc = ServiceDefinition(id: "pm1", name: "PM1", mode: .loft, cwd: tmpDir.path, command: ["bun"])
+        try store.create(svc)
+        sig.alive = false
+        _ = try runner.start(service: svc, config: .default, owner: "app")
+        sig.alive = true
+        sig.pidStateCapture = { try? runner.readPidState(serviceId: "pm1")?.state }
+        let report = ServiceStateReport(service: svc, state: .runningManaged, matchedTrees: [makeSampleTree()])
+        let availSnap = LaunchdSnapshot(availability: .available, jobsByPID: [:], jobsByLabel: [:])
+        let req = PromoteRequest(
+            service: svc,
+            options: PromoteOptions(),
+            config: .default,
+            stateReport: report,
+            launchdSnapshot: availSnap
+        )
+        _ = try await mgr.promote(request: req, serviceStore: store)
+        XCTAssertEqual(sig.observedStateOnSignal, .stopping)
+    }
+
+    private func makeSampleTree() -> ProcessTree {
+        let node = ProcessNode(
+            pid: 9101,
+            ppid: 1,
+            pgid: 9101,
+            uid: 501,
+            startTimeEpochUs: 100,
+            name: "bun",
+            executablePath: "/opt/bin/bun",
+            arguments: ["bun"],
+            commandLine: "bun",
+            cwd: tmpDir.path,
+            footprintBytes: 10,
+            cpuPercent: 0,
+            listeningSockets: [],
+            role: .managedServiceRoot,
+            isLeaf: true
+        )
+        return ProcessTree(
+            root: node,
+            allNodes: [node],
+            totalFootprintBytes: 10,
+            totalCPUPercent: 0,
+            listeningSockets: [],
+            origin: OriginInfo(kind: .app, label: "pm1")
+        )
+    }
+}
+
+private final class R2SignalMock: ProcessSignaling, ProcessIdentityChecking, @unchecked Sendable {
+    var alive = true
+    var pidStateCapture: (() -> RuntimeLaunchState?)?
+    var observedStateOnSignal: RuntimeLaunchState?
+    func sendSignal(_ signal: Int32, to pid: Int32) -> Int32 {
+        observedStateOnSignal = pidStateCapture?()
+        alive = false
+        return 0
+    }
+    func liveIdentity(pid: Int32) -> LiveProcessIdentity? {
+        alive ? LiveProcessIdentity(pid: pid, startTimeEpochUs: 100, uid: 501, executablePath: "/opt/bin/bun") : nil
+    }
+    func activePortOwners(ports: Set<Int>) -> [Int: Set<Int32>] { [:] }
 }

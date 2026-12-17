@@ -169,7 +169,25 @@ extension EmbeddedSkill {
         },
         {
           "if": { "properties": { "ok": { "const": true }, "command": { "const": "stop" } } },
-          "then": { "properties": { "data": { "type": "object" } } }
+          "then": {
+            "properties": {
+              "data": {
+                "oneOf": [
+                  { "$ref": "#/$defs/StopPIDsResult" },
+                  { "$ref": "#/$defs/StopLaunchdResult" },
+                  { "$ref": "#/$defs/DryRunPlan" }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "ok": { "const": false }, "command": { "const": "stop" } } },
+          "then": {
+            "properties": {
+              "data": { "$ref": "#/$defs/StopTimeoutData" }
+            }
+          }
         },
         {
           "if": { "properties": { "ok": { "const": true }, "command": { "const": "kill" } } },
@@ -193,15 +211,42 @@ extension EmbeddedSkill {
         },
         {
           "if": { "properties": { "ok": { "const": true }, "command": { "const": "start" } } },
-          "then": { "properties": { "data": { "type": "object" } } }
+          "then": {
+            "properties": {
+              "data": {
+                "oneOf": [
+                  { "$ref": "#/$defs/RuntimePidState" },
+                  { "$ref": "#/$defs/StartStatusResult" }
+                ]
+              }
+            }
+          }
         },
         {
           "if": { "properties": { "ok": { "const": true }, "command": { "const": "restart" } } },
-          "then": { "properties": { "data": { "type": "object" } } }
+          "then": {
+            "properties": {
+              "data": {
+                "oneOf": [
+                  { "$ref": "#/$defs/RuntimePidState" },
+                  { "$ref": "#/$defs/RestartLaunchdResult" }
+                ]
+              }
+            }
+          }
         },
         {
           "if": { "properties": { "ok": { "const": true }, "command": { "const": "promote" } } },
-          "then": { "properties": { "data": { "type": "object" } } }
+          "then": {
+            "properties": {
+              "data": {
+                "oneOf": [
+                  { "$ref": "#/$defs/PromoteCommittedResult" },
+                  { "$ref": "#/$defs/PromoteDryRunResult" }
+                ]
+              }
+            }
+          }
         }
       ],
       "$defs": {
@@ -356,6 +401,90 @@ extension EmbeddedSkill {
             "lines": { "type": "array", "items": { "type": "string" } },
             "nextOffset": { "type": "integer" },
             "truncatedByBytes": { "type": "boolean" }
+          }
+        },
+        "RuntimePidState": {
+          "type": "object",
+          "required": ["serviceId", "state", "operationId", "owner", "logPath", "generation", "startedAtEpochSec"],
+          "properties": {
+            "serviceId": { "type": "string" },
+            "state": { "type": "string", "enum": ["starting", "running", "stopping"] },
+            "operationId": { "type": "string" },
+            "pid": { "type": ["integer", "null"] },
+            "pgid": { "type": ["integer", "null"] },
+            "executablePath": { "type": ["string", "null"] },
+            "startTimeEpochUs": { "type": ["integer", "null"] },
+            "owner": { "type": "string" },
+            "logPath": { "type": "string" },
+            "generation": { "type": "integer" },
+            "startedAtEpochSec": { "type": "number" }
+          }
+        },
+        "StopPIDsResult": {
+          "type": "object",
+          "required": ["stoppedPIDs"],
+          "properties": { "stoppedPIDs": { "type": "array", "items": { "type": "integer" } } }
+        },
+        "StopLaunchdResult": {
+          "type": "object",
+          "required": ["status", "target"],
+          "properties": {
+            "status": { "type": "string", "enum": ["stopped", "dryRun"] },
+            "target": { "type": "string" }
+          }
+        },
+        "DryRunPlan": {
+          "type": "object",
+          "required": ["targetLabel", "scope", "orderedNodes"],
+          "properties": {
+            "targetLabel": { "type": "string" },
+            "scope": { "type": "object" },
+            "orderedNodes": { "type": "array" }
+          }
+        },
+        "StopTimeoutData": {
+          "type": "object",
+          "required": ["forceToken", "survivingPIDs", "expiresAtEpochSec"],
+          "properties": {
+            "forceToken": { "type": "string" },
+            "survivingPIDs": { "type": "array", "items": { "type": "integer" } },
+            "expiresAtEpochSec": { "type": "number" }
+          }
+        },
+        "StartStatusResult": {
+          "type": "object",
+          "required": ["id", "status"],
+          "properties": {
+            "id": { "type": "string" },
+            "mode": { "type": "string" },
+            "status": { "type": "string", "enum": ["alreadyRunning", "runningExternal", "started"] }
+          }
+        },
+        "RestartLaunchdResult": {
+          "type": "object",
+          "required": ["id", "mode"],
+          "properties": {
+            "id": { "type": "string" },
+            "mode": { "type": "string", "const": "launchd" }
+          }
+        },
+        "PromoteCommittedResult": {
+          "type": "object",
+          "required": ["id", "label", "plistPath", "started"],
+          "properties": {
+            "id": { "type": "string" },
+            "label": { "type": "string" },
+            "plistPath": { "type": "string" },
+            "started": { "type": "string" }
+          }
+        },
+        "PromoteDryRunResult": {
+          "type": "object",
+          "required": ["label", "plistPath", "plistXML"],
+          "properties": {
+            "label": { "type": "string" },
+            "plistPath": { "type": "string" },
+            "plistXML": { "type": "string" }
           }
         }
       }

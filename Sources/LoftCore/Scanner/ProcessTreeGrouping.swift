@@ -359,7 +359,8 @@ extension BuildContext {
         var map: [Int32: ServiceDefinition] = [:]
         let byID = Dictionary(uniqueKeysWithValues: services.map { ($0.id, $0) })
         for (svcID, state) in pidStates {
-            guard state.state == .running, let pid = state.pid, let proc = pidMap[pid],
+            guard state.state == .running || state.state == .stopping,
+                  let pid = state.pid, let proc = pidMap[pid],
                   proc.startTimeEpochUs == state.startTimeEpochUs,
                   let def = byID[svcID] else { continue }
             map[pid] = def

@@ -148,11 +148,39 @@ public struct ManagedProcessRunner: Sendable {
 
     public func markStopping(serviceId: String) throws {
         try FileLock.withLock(at: paths.serviceLockURL(for: serviceId)) {
-            guard var current = try readPidState(serviceId: serviceId), current.state == .running else {
+            guard var current = try readPidState(serviceId: serviceId),
+                  current.state == .running || current.state == .stopping else {
                 return
             }
             current.state = .stopping
             try writePidState(current, serviceId: serviceId)
+        }
+    }
+
+    public func restoreRunningIfStopping(serviceId: String) throws {
+        try FileLock.withLock(at: paths.serviceLockURL(for: serviceId)) {
+            guard var current = try readPidState(serviceId: serviceId), current.state == .stopping else {
+                return
+            }
+            if let pid = current.pid, let live = identityChecker.liveIdentity(pid: pid),
+               live.startTimeEpochUs == current.startTimeEpochUs {
+                current.state = .running
+                try writePidState(current, serviceId: serviceId)
+            } else {
+                try? FileManager.default.removeItem(at: paths.pidStateURL(for: serviceId))
+            }
+        }
+    }
+
+    public func finalizeStopping(serviceId: String, stopped: Bool) {
+        if stopped {
+            try? FileLock.withLock(at: paths.serviceLockURL(for: serviceId)) {
+                if (try? readPidState(serviceId: serviceId))?.state == .stopping {
+                    try? FileManager.default.removeItem(at: paths.pidStateURL(for: serviceId))
+                }
+            }
+        } else {
+            try? restoreRunningIfStopping(serviceId: serviceId)
         }
     }
 
@@ -192,12 +220,13 @@ public struct ManagedProcessRunner: Sendable {
 
         return try FileLock.withLock(at: paths.serviceLockURL(for: service.id)) {
             let previous = try readPidState(serviceId: service.id)
-            if let previous, previous.state == .running, let oldPID = previous.pid,
-               let live = identityChecker.liveIdentity(pid: oldPID),
+            if let previous, previous.state == .running || previous.state == .stopping,
+               let oldPID = previous.pid, let live = identityChecker.liveIdentity(pid: oldPID),
                live.startTimeEpochUs == previous.startTimeEpochUs {
+                let verb = previous.state == .stopping ? "still stopping" : "already running"
                 throw LoftError(
                     code: .invalidArgs,
-                    message: "Service '\(service.id)' is already running (pid \(oldPID))."
+                    message: "Service '\(service.id)' is \(verb) (pid \(oldPID))."
                 )
             }
             let logURL = paths.modeALogURL(for: service.id)

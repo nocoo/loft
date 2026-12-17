@@ -90,7 +90,11 @@ extension LaunchAgentManager {
         store: ServiceStore
     ) throws -> TransitionReconcileResult {
         if let current, current.mode == .launchd, current.launchd.label == snapshot.targetLabel {
-            clearTransitionArtifacts(serviceId: snapshot.serviceId, label: snapshot.targetLabel)
+            clearTransitionArtifacts(
+                serviceId: snapshot.serviceId,
+                label: snapshot.targetLabel,
+                operationId: snapshot.operationId
+            )
             return .recovered(serviceId: snapshot.serviceId, message: "Cleared completed promote transition.")
         }
         let plistExists = !snapshot.targetPlistPath.isEmpty
@@ -100,7 +104,11 @@ extension LaunchAgentManager {
         if isLoadedNow {
             if ownsPlist, let target = snapshot.targetService {
                 try store.upsert(target)
-                clearTransitionArtifacts(serviceId: snapshot.serviceId, label: snapshot.targetLabel)
+                clearTransitionArtifacts(
+                    serviceId: snapshot.serviceId,
+                    label: snapshot.targetLabel,
+                    operationId: snapshot.operationId
+                )
                 return .recovered(
                     serviceId: snapshot.serviceId,
                     message: "Committed interrupted promote after launchd bootstrap."
@@ -122,7 +130,11 @@ extension LaunchAgentManager {
                 )
             }
         }
-        clearTransitionArtifacts(serviceId: snapshot.serviceId, label: snapshot.targetLabel)
+        clearTransitionArtifacts(
+            serviceId: snapshot.serviceId,
+            label: snapshot.targetLabel,
+            operationId: snapshot.operationId
+        )
         return .recovered(serviceId: snapshot.serviceId, message: "Rolled back uncommitted promote transition.")
     }
 
@@ -150,14 +162,22 @@ extension LaunchAgentManager {
                 plistPath: snapshot.targetPlistPath,
                 deletePlist: false
             )
-            clearTransitionArtifacts(serviceId: snapshot.serviceId, label: snapshot.targetLabel)
+            clearTransitionArtifacts(
+                serviceId: snapshot.serviceId,
+                label: snapshot.targetLabel,
+                operationId: snapshot.operationId
+            )
             return .recovered(
                 serviceId: snapshot.serviceId,
                 message: "Completed interrupted demote after launchd bootout."
             )
         }
         if snapshot.phase == .prepared && isLoadedNow {
-            clearTransitionArtifacts(serviceId: snapshot.serviceId, label: snapshot.targetLabel)
+            clearTransitionArtifacts(
+                serviceId: snapshot.serviceId,
+                label: snapshot.targetLabel,
+                operationId: snapshot.operationId
+            )
             return .recovered(serviceId: snapshot.serviceId, message: "Cleared unstarted demote transition.")
         }
         return .partialRecovery(
@@ -170,24 +190,36 @@ extension LaunchAgentManager {
         snapshot: TransitionSnapshot,
         isLoadedNow: Bool
     ) throws -> TransitionReconcileResult {
-        if isLoadedNow {
-            try runLaunchctl(["bootout", "gui/\(uid)/\(snapshot.targetLabel)"], failurePrefix: "bootout")
-        }
-        if snapshot.previousService.launchd.ownedByLoft, !snapshot.targetPlistPath.isEmpty,
-           FileManager.default.fileExists(atPath: snapshot.targetPlistPath) {
+        let plistExists = !snapshot.targetPlistPath.isEmpty
+            && FileManager.default.fileExists(atPath: snapshot.targetPlistPath)
+        if plistExists {
             guard plistMatchesMarker(snapshot: snapshot) else {
                 return .partialRecovery(
                     serviceId: snapshot.serviceId,
                     message: "Unmanaged plist modified during interrupted demote for '\(snapshot.targetLabel)'."
                 )
             }
+        } else if isLoadedNow {
+            return .partialRecovery(
+                serviceId: snapshot.serviceId,
+                message: "Expected plist missing while '\(snapshot.targetLabel)' is loaded during demote recovery."
+            )
+        }
+        if isLoadedNow {
+            try runLaunchctl(["bootout", "gui/\(uid)/\(snapshot.targetLabel)"], failurePrefix: "bootout")
+        }
+        if snapshot.previousService.launchd.ownedByLoft, plistExists {
             _ = try archiveOrDeleteOwnedPlist(
                 service: snapshot.previousService,
                 plistPath: snapshot.targetPlistPath,
                 deletePlist: false
             )
         }
-        clearTransitionArtifacts(serviceId: snapshot.serviceId, label: snapshot.targetLabel)
+        clearTransitionArtifacts(
+            serviceId: snapshot.serviceId,
+            label: snapshot.targetLabel,
+            operationId: snapshot.operationId
+        )
         return .recovered(
             serviceId: snapshot.serviceId,
             message: "Completed plist archival after interrupted demote."

@@ -139,3 +139,63 @@ public struct RuntimePidState: Sendable, Codable, Equatable {
         self.startedAtEpochSec = startedAtEpochSec
     }
 }
+
+public enum CommandTokenizer {
+    public static func format(_ args: [String]) -> String {
+        args.map(formatArg).joined(separator: " ")
+    }
+
+    private static func formatArg(_ arg: String) -> String {
+        if arg.isEmpty { return "''" }
+        let isSafe = arg.allSatisfy { ch in
+            ch.isASCII && (ch.isLetter || ch.isNumber || "_./:@=+-".contains(ch))
+        }
+        if isSafe { return arg }
+        return "'" + arg.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    private struct ParserState {
+        var result: [String] = []
+        var current = ""
+        var quote: Character?
+        var escaping = false
+        var hasToken = false
+
+        mutating func step(_ ch: Character) {
+            if escaping {
+                escaping = false
+                if quote == "\"", !"\"\\$`".contains(ch) { current.append("\\") }
+                current.append(ch)
+                hasToken = true
+            } else if ch == "\\" && quote != "'" {
+                escaping = true
+                hasToken = true
+            } else if let active = quote {
+                if ch == active { quote = nil } else { current.append(ch) }
+            } else if ch == "\"" || ch == "'" {
+                quote = ch
+                hasToken = true
+            } else if ch.isWhitespace {
+                flush()
+            } else {
+                current.append(ch)
+                hasToken = true
+            }
+        }
+
+        mutating func flush() {
+            guard hasToken else { return }
+            result.append(current)
+            current = ""
+            hasToken = false
+        }
+    }
+
+    public static func parse(_ input: String) -> [String] {
+        var state = ParserState()
+        for ch in input { state.step(ch) }
+        if state.escaping { state.current.append("\\") }
+        state.flush()
+        return state.result
+    }
+}

@@ -77,15 +77,8 @@ extension LoftViewModel {
     public func stopGroup(_ group: ServiceGroup, singlePid: Int32? = nil) async {
         setStopping(group.projectKey, active: true)
         defer { setStopping(group.projectKey, active: false) }
-
         do {
-            let effectiveSvc: ServiceDefinition?
-            if let svc = group.serviceDefinition {
-                try context.launchAgentManager.reconcileOrThrow(serviceId: svc.id, serviceStore: context.serviceStore)
-                effectiveSvc = (try? context.serviceStore.service(id: svc.id)) ?? svc
-            } else {
-                effectiveSvc = nil
-            }
+            let effectiveSvc = try reconcileAndReloadServiceForStop(group.serviceDefinition)
             if let svc = effectiveSvc, svc.mode == .launchd, singlePid == nil {
                 let snap = context.launchdInspector.refresh(queryPrintForRunning: false)
                 try context.launchAgentManager.stop(service: svc, snapshot: snap)
@@ -94,33 +87,63 @@ extension LoftViewModel {
                 await refreshNow(forceLaunchd: true)
                 return
             }
-            if let svc = effectiveSvc, svc.mode == .loft, singlePid == nil {
-                try? context.runner.markStopping(serviceId: svc.id)
-            }
+            let outcome = try await stopProcessTrees(group: group, service: effectiveSvc, singlePid: singlePid)
+            applyStopOutcome(outcome, forGroupKey: group.projectKey)
+            await refreshNow(forceLaunchd: true)
+        } catch {
+            actionError = error.localizedDescription
+        }
+    }
 
-            let label = effectiveSvc.map { "id:\($0.id)" } ?? group.projectKey
-            let scope: CloseScope = singlePid.map { .singlePid($0) } ?? .tree
-            let outcome = try await context.terminator.stop(
+    private func reconcileAndReloadServiceForStop(_ service: ServiceDefinition?) throws -> ServiceDefinition? {
+        guard let svc = service else { return nil }
+        try context.launchAgentManager.reconcileOrThrow(serviceId: svc.id, serviceStore: context.serviceStore)
+        guard let reloaded = try context.serviceStore.service(id: svc.id) else {
+            throw LoftError(code: .notFound, message: "Service '\(svc.id)' no longer exists after recovery.")
+        }
+        return reloaded
+    }
+
+    private func stopProcessTrees(
+        group: ServiceGroup,
+        service: ServiceDefinition?,
+        singlePid: Int32?
+    ) async throws -> CloseOutcome {
+        let markedSvcID = (service?.mode == .loft && singlePid == nil) ? service?.id : nil
+        if let svcID = markedSvcID { try? context.runner.markStopping(serviceId: svcID) }
+        let label = service.map { "id:\($0.id)" } ?? group.projectKey
+        let scope: CloseScope = singlePid.map { .singlePid($0) } ?? .tree
+        let outcome: CloseOutcome
+        do {
+            outcome = try await context.terminator.stop(
                 group: group,
                 trees: group.trees,
                 scope: scope,
                 targetLabel: label,
                 config: config.termination
             )
-            switch outcome {
-            case .stopped, .dryRun:
-                setForceToken(nil, forKey: group.projectKey)
-                actionError = nil
-            case let .portReassigned(port, owners):
-                setForceToken(nil, forKey: group.projectKey)
-                actionError = "Original exited; port \(port) held by pid(s) \(owners)."
-            case let .gracefulTimeout(token, _):
-                setForceToken(token, forKey: group.projectKey)
-                actionError = "Process did not exit within timeout."
-            }
-            await refreshNow(forceLaunchd: true)
         } catch {
-            actionError = error.localizedDescription
+            if let svcID = markedSvcID { context.runner.finalizeStopping(serviceId: svcID, stopped: false) }
+            throw error
+        }
+        if let svcID = markedSvcID {
+            let didStop: Bool = if case .stopped = outcome { true } else { false }
+            context.runner.finalizeStopping(serviceId: svcID, stopped: didStop)
+        }
+        return outcome
+    }
+
+    private func applyStopOutcome(_ outcome: CloseOutcome, forGroupKey key: String) {
+        switch outcome {
+        case .stopped, .dryRun:
+            setForceToken(nil, forKey: key)
+            actionError = nil
+        case let .portReassigned(port, owners):
+            setForceToken(nil, forKey: key)
+            actionError = "Original exited; port \(port) held by pid(s) \(owners)."
+        case let .gracefulTimeout(token, _):
+            setForceToken(token, forKey: key)
+            actionError = "Process did not exit within timeout."
         }
     }
 

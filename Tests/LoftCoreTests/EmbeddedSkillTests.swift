@@ -30,24 +30,16 @@ final class EmbeddedSkillTests: XCTestCase {
         }
     }
 
-    func testRealCommandJSONOutputsMatchDeclaredSchemaContracts() async throws {
-        let tmp = URL(fileURLWithPath: "/tmp/loft-sc-\(UUID().uuidString.prefix(6))")
-        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tmp) }
-        let paths = ConfigPaths(
-            configDir: tmp.appendingPathComponent("cfg"),
-            logDir: tmp.appendingPathComponent("logs"),
-            globalLaunchdLockDir: tmp.appendingPathComponent("gl"),
-            userLaunchAgentsDir: tmp.appendingPathComponent("la"),
-            isCustomProfile: true
-        )
-        let ctx = CLIRuntimeContext.live(paths: paths)
-        let rawOutput = try XCTUnwrap(EmbeddedSkill.jsonSchema(for: "output"))
-        let schemaObj = try XCTUnwrap(
-            try JSONSerialization.jsonObject(with: Data(rawOutput.utf8)) as? [String: Any]
-        )
-        let defs = try XCTUnwrap(schemaObj["$defs"] as? [String: Any])
+    private struct SkillTestEnv {
+        let tmp: URL
+        let ctx: CLIRuntimeContext
+        let defs: [String: Any]
+    }
 
+    func testRealCommandJSONOutputsMatchDeclaredSchemaContracts() async throws {
+        let env = try makeSkillTestEnv()
+        defer { cleanupPidAndTmp(id: "s1", ctx: env.ctx, tmp: env.tmp) }
+        let (tmp, ctx, defs) = (env.tmp, env.ctx, env.defs)
         try await assertMatches(args: ["ls", "--no-caddy", "--json"], defName: "ListData", defs: defs, ctx: ctx)
         try await assertMatches(args: ["caddy", "status", "--json"], defName: "CaddyStatus", defs: defs, ctx: ctx)
         try await assertMatches(args: ["doctor", "--json"], defName: "DoctorReport", defs: defs, ctx: ctx)
@@ -58,7 +50,7 @@ final class EmbeddedSkillTests: XCTestCase {
             ctx: ctx
         )
         try await assertMatches(
-            args: ["add", "--id", "s1", "--cwd", tmp.path, "--json", "--", "/usr/bin/true"],
+            args: ["add", "--id", "s1", "--cwd", tmp.path, "--json", "--", "/bin/sleep", "10"],
             defName: "ServiceDefinition",
             defs: defs,
             ctx: ctx
@@ -67,14 +59,79 @@ final class EmbeddedSkillTests: XCTestCase {
         try await assertMatches(args: ["rm", "s1", "--yes", "--json"], defName: "RemoveResult", defs: defs, ctx: ctx)
     }
 
+    func testServiceLifecycleCommandJSONSchemasMatchContracts() async throws {
+        let env = try makeSkillTestEnv()
+        defer { cleanupPidAndTmp(id: "s1", ctx: env.ctx, tmp: env.tmp) }
+        let (tmp, ctx, defs) = (env.tmp, env.ctx, env.defs)
+        try await assertMatches(
+            args: [
+                "add", "--id", "s1", "--cwd", tmp.path, "--json",
+                "--", "/usr/bin/python3", "-c", "import time; time.sleep(15)"
+            ],
+            defName: "ServiceDefinition",
+            defs: defs,
+            ctx: ctx
+        )
+        try await assertMatches(
+            args: ["start", "s1", "--json"],
+            anyOfDefs: ["RuntimePidState", "StartStatusResult"],
+            defs: defs,
+            ctx: ctx
+        )
+        try await assertMatches(
+            args: ["restart", "s1", "--json"],
+            anyOfDefs: ["RuntimePidState", "RestartLaunchdResult"],
+            defs: defs,
+            ctx: ctx
+        )
+        try await assertMatches(
+            args: ["stop", "id:s1", "--json"],
+            anyOfDefs: ["StopPIDsResult", "StopLaunchdResult", "DryRunPlan"],
+            defs: defs,
+            ctx: ctx
+        )
+        try await assertMatches(
+            args: ["promote", "s1", "--dry-run", "--json"],
+            anyOfDefs: ["PromoteCommittedResult", "PromoteDryRunResult"],
+            defs: defs,
+            ctx: ctx
+        )
+    }
+
+    private func makeSkillTestEnv() throws -> SkillTestEnv {
+        let tmp = URL(fileURLWithPath: "/tmp/loft-sc-\(UUID().uuidString.prefix(6))")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        let paths = ConfigPaths(
+            configDir: tmp.appendingPathComponent("cfg"),
+            logDir: tmp.appendingPathComponent("logs"),
+            globalLaunchdLockDir: tmp.appendingPathComponent("gl"),
+            userLaunchAgentsDir: tmp.appendingPathComponent("la"),
+            isCustomProfile: true
+        )
+        let rawOutput = try XCTUnwrap(EmbeddedSkill.jsonSchema(for: "output"))
+        let schemaObj = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: Data(rawOutput.utf8)) as? [String: Any]
+        )
+        let defs = try XCTUnwrap(schemaObj["$defs"] as? [String: Any])
+        return SkillTestEnv(tmp: tmp, ctx: CLIRuntimeContext.live(paths: paths), defs: defs)
+    }
+
+    private func cleanupPidAndTmp(id: String, ctx: CLIRuntimeContext, tmp: URL) {
+        if let state = try? ctx.runner.readPidState(serviceId: id), let pid = state.pid, pid > 0 {
+            _ = Darwin.kill(pid, SIGKILL)
+        }
+        try? FileManager.default.removeItem(at: tmp)
+    }
+
     private func assertMatches(
         args: [String],
-        defName: String,
+        defName: String? = nil,
+        anyOfDefs: [String] = [],
         defs: [String: Any],
         ctx: CLIRuntimeContext
     ) async throws {
         let res = await CLIApplication.execute(arguments: args) { _ in ctx }
-        XCTAssertEqual(res.exitCode, 0, "Command \(args) failed: \(res.stderr)")
+        XCTAssertEqual(res.exitCode, 0, "Command \(args) failed: stderr=\(res.stderr) stdout=\(res.stdout)")
         let env = try XCTUnwrap(
             try JSONSerialization.jsonObject(with: Data(res.stdout.utf8)) as? [String: Any]
         )
@@ -82,29 +139,60 @@ final class EmbeddedSkillTests: XCTestCase {
         XCTAssertNotNil(env["command"] as? String)
         XCTAssertNotNil(env["generatedAt"] as? String)
         let data = try XCTUnwrap(env["data"])
-        try validateObject(data, againstDef: defName, defs: defs)
+        if let defName {
+            try validateObject(data, againstDef: defName, defs: defs)
+        } else {
+            let matched = anyOfDefs.contains { (try? validateObject(data, againstDef: $0, defs: defs)) != nil }
+            XCTAssertTrue(matched, "Payload for \(args) did not match any of \(anyOfDefs)")
+        }
     }
 
     private func validateObject(_ value: Any, againstDef name: String, defs: [String: Any]) throws {
         let schema = try XCTUnwrap(defs[name] as? [String: Any])
-        let dict = try XCTUnwrap(value as? [String: Any], "Expected object for \(name)")
-        for req in schema["required"] as? [String] ?? [] {
-            XCTAssertNotNil(dict[req], "Missing required key '\(req)' in \(name)")
+        let dict = try XCTUnwrap(value as? [String: Any])
+        for req in schema["required"] as? [String] ?? [] where dict[req] == nil {
+            throw NSError(domain: "Schema", code: 1, userInfo: [NSLocalizedDescriptionKey: "Missing \(name).\(req)"])
         }
         let props = schema["properties"] as? [String: Any] ?? [:]
         for (key, propRaw) in props {
-            guard let prop = propRaw as? [String: Any], let val = dict[key] else { continue }
-            if let ref = prop["$ref"] as? String, ref.hasPrefix("#/$defs/") {
-                try validateObject(val, againstDef: String(ref.dropFirst("#/$defs/".count)), defs: defs)
-            } else if prop["type"] as? String == "array" {
-                XCTAssertTrue(val is [Any], "Expected array for \(name).\(key)")
-            } else if prop["type"] as? String == "boolean" {
-                XCTAssertTrue(val is Bool, "Expected boolean for \(name).\(key)")
-            } else if prop["type"] as? String == "string" {
-                XCTAssertTrue(val is String, "Expected string for \(name).\(key)")
-            } else if prop["type"] as? String == "integer" {
-                XCTAssertTrue(val is NSNumber, "Expected integer for \(name).\(key)")
+            guard let prop = propRaw as? [String: Any], let val = dict[key], !(val is NSNull) else { continue }
+            try validateProperty(val, schema: prop, keyPath: "\(name).\(key)", defs: defs)
+        }
+    }
+
+    private func validateProperty(
+        _ val: Any,
+        schema prop: [String: Any],
+        keyPath: String,
+        defs: [String: Any]
+    ) throws {
+        if let ref = prop["$ref"] as? String, ref.hasPrefix("#/$defs/") {
+            try validateObject(val, againstDef: String(ref.dropFirst("#/$defs/".count)), defs: defs)
+            return
+        }
+        if let enumVals = prop["enum"] as? [String] {
+            guard let strVal = val as? String, enumVals.contains(strVal) else {
+                let info = [NSLocalizedDescriptionKey: "Enum mismatch \(keyPath)"]
+                throw NSError(domain: "Schema", code: 2, userInfo: info)
             }
+        }
+        if let constVal = prop["const"] as? String, val as? String != constVal {
+            throw NSError(domain: "Schema", code: 3, userInfo: [NSLocalizedDescriptionKey: "Const mismatch \(keyPath)"])
+        }
+        let typeOk = checkScalarType(val, declared: prop["type"] as? String)
+        if !typeOk {
+            throw NSError(domain: "Schema", code: 4, userInfo: [NSLocalizedDescriptionKey: "Type mismatch \(keyPath)"])
+        }
+    }
+
+    private func checkScalarType(_ val: Any, declared: String?) -> Bool {
+        switch declared {
+        case "array": return val is [Any]
+        case "object": return val is [String: Any]
+        case "boolean": return val is Bool
+        case "string": return val is String
+        case "integer", "number": return val is NSNumber
+        default: return true
         }
     }
 }
