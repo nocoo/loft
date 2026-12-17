@@ -381,7 +381,12 @@ extension BuildContext {
         if launcherNames.contains(baseName) || matchesAppBundleName(proc.executablePath, in: launcherNames) {
             return .launcherHost
         }
-        if let exe = proc.executablePath, exe.contains(".app/Contents/MacOS/") { return .nonLauncherAppBundle }
+        if let exe = proc.executablePath,
+           exe.contains(".app/Contents/MacOS/"),
+           !exe.contains(".framework/"),
+           !exe.hasSuffix("/Python.app/Contents/MacOS/Python") {
+            return .nonLauncherAppBundle
+        }
         if let job = launchdJob, job.isApplicationGUI { return .nonLauncherAppBundle }
         return .normal
     }

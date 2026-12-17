@@ -1,0 +1,416 @@
+import Foundation
+
+public struct LogFrameEvent: Codable, Equatable, Sendable {
+    public let event: String
+    public let ts: Date
+    public let line: String?
+    public let message: String?
+
+    public init(event: String, ts: Date = Date(), line: String? = nil, message: String? = nil) {
+        self.event = event
+        self.ts = ts
+        self.line = line
+        self.message = message
+    }
+}
+
+extension CLIApplication {
+    static func dispatchServiceCommand(
+        command: CLICommand,
+        flags: CLIGlobalFlags,
+        context: CLIRuntimeContext
+    ) async throws -> CLIExecutionResult {
+        switch command {
+        case let .start(id, takeover):
+            return try await runStart(id: id, takeover: takeover, json: flags.json, context: context)
+        case let .restart(id, takeover):
+            return try await runRestart(id: id, takeover: takeover, json: flags.json, context: context)
+        case let .save(opts):
+            return try await runSave(opts, json: flags.json, context: context)
+        case let .add(opts):
+            return try await runAdd(opts, json: flags.json, context: context)
+        case let .rm(opts):
+            return try await runRemove(opts, json: flags.json, context: context)
+        case let .promote(opts):
+            return try await runPromote(opts, json: flags.json, context: context)
+        case let .demote(id, deletePlist):
+            return try await runDemote(id: id, deletePlist: deletePlist, json: flags.json, context: context)
+        case let .logs(id, lines, follow):
+            return try await runLogs(id: id, lines: lines, follow: follow, json: flags.json, context: context)
+        default:
+            throw LoftError(code: .invalidArgs, message: "Unsupported command.")
+        }
+    }
+
+    struct ResolvedServiceState {
+        let service: ServiceDefinition
+        let report: ServiceStateReport
+        let config: LoftConfig
+        let launchdSnap: LaunchdSnapshot
+        let daemonOnline: Bool
+    }
+
+    private static func resolveServiceAndState(
+        id: String,
+        context: CLIRuntimeContext
+    ) async throws -> ResolvedServiceState {
+        let env = try await scanFresh(context: context)
+        guard let svc = env.services.first(where: { $0.id == id }) else {
+            throw LoftError(code: .notFound, message: "Service '\(id)' is not registered.")
+        }
+        let pidState = loadPidStates(paths: context.paths, services: [svc])[id]
+        let effPath = context.pathResolver.effectivePath(override: env.config.ownership.loginPathOverride)
+        let exe = svc.command.first.flatMap { context.pathResolver.resolveExecutable($0, path: effPath, cwd: svc.cwd) }
+        let launchdSnap = context.launchdInspector.refresh(queryPrintForRunning: true)
+        let report = ServiceMatcher.evaluateState(
+            service: svc,
+            groups: env.snapshot.groups,
+            pidState: pidState,
+            launchdSnapshot: launchdSnap,
+            resolvedExecutable: exe
+        )
+        return ResolvedServiceState(
+            service: svc,
+            report: report,
+            config: env.config,
+            launchdSnap: launchdSnap,
+            daemonOnline: env.daemonOnline
+        )
+    }
+
+    private static func runStart(
+        id: String,
+        takeover: Bool,
+        json: Bool,
+        context: CLIRuntimeContext
+    ) async throws -> CLIExecutionResult {
+        _ = try context.launchAgentManager.reconcilePendingTransition(serviceId: id, serviceStore: context.serviceStore)
+        let info = try await resolveServiceAndState(id: id, context: context)
+        switch info.report.state {
+        case .runningManaged:
+            let out = json
+                ? CLIJSON.encodeEnvelope(command: "start", data: ["id": id, "status": "alreadyRunning"])
+                : "Service '\(id)' is already running.\n"
+            return CLIExecutionResult(exitCode: 0, stdout: out)
+        case .portConflict:
+            throw LoftError(code: .portConflict, message: info.report.detail ?? "Expected port conflict.")
+        case .ambiguous:
+            throw LoftError(code: .ambiguousTarget, message: info.report.detail ?? "Ambiguous service runtime state.")
+        case .runningExternal:
+            guard takeover else {
+                let out = json
+                    ? CLIJSON.encodeEnvelope(command: "start", data: ["id": id, "status": "runningExternal"])
+                    : "Service '\(id)' is running externally (pass --takeover to replace).\n"
+                return CLIExecutionResult(exitCode: 0, stdout: out)
+            }
+            try await stopMatchedExternal(info.service, report: info.report, config: info.config, context: context)
+        case .stopped:
+            break
+        }
+
+        if info.service.mode == .launchd {
+            try context.launchAgentManager.start(service: info.service, snapshot: info.launchdSnap)
+            let out = json
+                ? CLIJSON.encodeEnvelope(command: "start", data: ["id": id, "mode": "launchd", "status": "started"])
+                : "Started LaunchAgent '\(id)'.\n"
+            return CLIExecutionResult(exitCode: 0, stdout: out)
+        }
+
+        let pidState = try context.runner.start(service: info.service, config: info.config, owner: "cli")
+        let out = json
+            ? CLIJSON.encodeEnvelope(command: "start", data: pidState, date: context.clock.nowDate())
+            : "Started '\(id)' (pid \(pidState.pid ?? 0)).\n"
+        return CLIExecutionResult(exitCode: 0, stdout: out)
+    }
+
+    private static func runRestart(
+        id: String,
+        takeover: Bool,
+        json: Bool,
+        context: CLIRuntimeContext
+    ) async throws -> CLIExecutionResult {
+        _ = try context.launchAgentManager.reconcilePendingTransition(serviceId: id, serviceStore: context.serviceStore)
+        let info = try await resolveServiceAndState(id: id, context: context)
+        if info.report.state == .runningExternal && !takeover {
+            throw LoftError(
+                code: .invalidArgs,
+                message: "Service '\(id)' is running externally; pass --takeover to restart it."
+            )
+        }
+        if info.report.state == .ambiguous {
+            throw LoftError(code: .ambiguousTarget, message: info.report.detail ?? "Ambiguous service state.")
+        }
+        if info.service.mode == .launchd {
+            if info.report.state == .runningExternal {
+                try await stopMatchedExternal(info.service, report: info.report, config: info.config, context: context)
+            }
+            try context.launchAgentManager.restart(service: info.service, snapshot: info.launchdSnap)
+            let out = json
+                ? CLIJSON.encodeEnvelope(command: "restart", data: ["id": id, "mode": "launchd"])
+                : "Restarted LaunchAgent '\(id)'.\n"
+            return CLIExecutionResult(exitCode: 0, stdout: out)
+        }
+        if !info.report.matchedTrees.isEmpty {
+            try await stopMatchedExternal(info.service, report: info.report, config: info.config, context: context)
+        }
+        let started = try context.runner.start(service: info.service, config: info.config, owner: "cli")
+        let out = json
+            ? CLIJSON.encodeEnvelope(command: "restart", data: started, date: context.clock.nowDate())
+            : "Restarted '\(id)' (pid \(started.pid ?? 0)).\n"
+        return CLIExecutionResult(exitCode: 0, stdout: out)
+    }
+
+    private static func stopMatchedExternal(
+        _ service: ServiceDefinition,
+        report: ServiceStateReport,
+        config: LoftConfig,
+        context: CLIRuntimeContext
+    ) async throws {
+        let dummy = ServiceGroup(projectKey: service.id, section: .services, title: service.name, isOwnProject: true)
+        let outcome = try await context.terminator.stop(
+            group: dummy,
+            trees: report.matchedTrees,
+            scope: .tree,
+            targetLabel: "id:\(service.id)",
+            config: config.termination
+        )
+        switch outcome {
+        case .stopped, .dryRun:
+            try? FileManager.default.removeItem(at: context.paths.pidStateURL(for: service.id))
+        case let .portReassigned(port, owners):
+            throw LoftError(code: .portReassigned, message: "Port \(port) reassigned to pid(s) \(owners).")
+        case let .gracefulTimeout(token, _):
+            throw LoftError(
+                code: .gracefulTimeout,
+                message: "Graceful stop timed out (forceToken=\(token.tokenId))."
+            )
+        }
+    }
+
+    private static func runSave(
+        _ opts: SaveServiceOptions,
+        json: Bool,
+        context: CLIRuntimeContext
+    ) async throws -> CLIExecutionResult {
+        let env = try await scanFresh(context: context)
+        let targets = try TargetResolver.resolve(
+            target: opts.target,
+            snapshot: env.snapshot,
+            services: env.services,
+            destructive: true
+        )
+        let hit = targets[0]
+        guard let tree = hit.trees.first else {
+            throw LoftError(code: .notFound, message: "Target '\(opts.target)' has no live process tree to save.")
+        }
+        let cmd = !tree.root.arguments.isEmpty ? tree.root.arguments : [tree.root.executablePath ?? tree.root.name]
+        let cwd = tree.root.cwd ?? FileManager.default.currentDirectoryPath
+        let ports = tree.listeningSockets.map(\.port).sorted()
+        let saved = ServiceDefinition(
+            id: opts.id,
+            name: opts.name ?? hit.group.title,
+            mode: .loft,
+            cwd: ServiceMatcher.canonicalPath(cwd),
+            command: cmd,
+            expectedPorts: ports
+        )
+        try context.serviceStore.upsert(saved)
+        if opts.mode == .launchd && opts.takeover {
+            var promOpts = PromoteCommandOptions(id: opts.id)
+            promOpts.takeover = true
+            return try await runPromote(promOpts, json: json, context: context)
+        }
+        let out = json
+            ? CLIJSON.encodeEnvelope(command: "save", data: saved, date: context.clock.nowDate())
+            : "Saved service '\(saved.id)' in mode '\(saved.mode.rawValue)'.\n"
+        return CLIExecutionResult(exitCode: 0, stdout: out)
+    }
+
+    private static func runAdd(
+        _ opts: AddServiceOptions,
+        json: Bool,
+        context: CLIRuntimeContext
+    ) async throws -> CLIExecutionResult {
+        let config = try context.configStore.load()
+        let label = opts.label ?? "\(config.ownership.defaultLaunchdPrefix)\(opts.id)"
+        var service = ServiceDefinition(
+            id: opts.id,
+            name: opts.name ?? opts.id,
+            mode: .loft,
+            cwd: opts.cwd,
+            command: opts.command,
+            env: opts.env,
+            expectedPorts: opts.ports,
+            url: opts.url
+        )
+        try context.serviceStore.upsert(service)
+        if opts.mode == .launchd {
+            var prom = PromoteCommandOptions(id: opts.id)
+            prom.explicitLabel = label
+            prom.noStart = true
+            return try await runPromote(prom, json: json, context: context)
+        }
+        service.launchd.label = label
+        let out = json
+            ? CLIJSON.encodeEnvelope(command: "add", data: service, date: context.clock.nowDate())
+            : "Added service '\(service.id)'.\n"
+        return CLIExecutionResult(exitCode: 0, stdout: out)
+    }
+
+    private static func runRemove(
+        _ opts: RemoveServiceOptions,
+        json: Bool,
+        context: CLIRuntimeContext
+    ) async throws -> CLIExecutionResult {
+        let registry = try context.serviceStore.load()
+        guard let svc = registry.services.first(where: { $0.id == opts.id }) else {
+            throw LoftError(code: .notFound, message: "Service '\(opts.id)' not found.")
+        }
+        if svc.mode == .launchd && opts.unload {
+            let snap = context.launchdInspector.refresh(queryPrintForRunning: false)
+            try context.launchAgentManager.stop(service: svc, snapshot: snap)
+        }
+        if svc.mode == .launchd && opts.deletePlist && svc.launchd.ownedByLoft,
+           let plistPath = svc.launchd.plistPath {
+            try? FileManager.default.removeItem(atPath: plistPath)
+        }
+        try context.serviceStore.remove(id: opts.id)
+        let out = json
+            ? CLIJSON.encodeEnvelope(command: "rm", data: ["removed": opts.id])
+            : "Removed service '\(opts.id)'.\n"
+        return CLIExecutionResult(exitCode: 0, stdout: out)
+    }
+
+    private static func runPromote(
+        _ opts: PromoteCommandOptions,
+        json: Bool,
+        context: CLIRuntimeContext
+    ) async throws -> CLIExecutionResult {
+        let info = try await resolveServiceAndState(id: opts.id, context: context)
+        let promOpts = PromoteOptions(
+            explicitLabel: opts.explicitLabel,
+            takeover: opts.takeover,
+            noStart: opts.noStart,
+            dryRun: opts.dryRun
+        )
+        let outcome = try await context.launchAgentManager.promote(
+            request: PromoteRequest(
+                service: info.service,
+                options: promOpts,
+                config: info.config,
+                stateReport: info.report,
+                launchdSnapshot: info.launchdSnap
+            ),
+            serviceStore: context.serviceStore
+        )
+        switch outcome {
+        case let .dryRun(label, plistPath, xml):
+            let payload = ["label": label, "plistPath": plistPath, "plistXML": xml]
+            let out = json
+                ? CLIJSON.encodeEnvelope(command: "promote", data: payload, date: context.clock.nowDate())
+                : xml + "\n"
+            return CLIExecutionResult(exitCode: 0, stdout: out)
+        case let .promoted(service, label, plistPath, started):
+            let data = ["id": service.id, "label": label, "plistPath": plistPath, "started": "\(started)"]
+            let out = json
+                ? CLIJSON.encodeEnvelope(command: "promote", data: data, date: context.clock.nowDate())
+                : "Promoted '\(service.id)' to LaunchAgent '\(label)'.\n"
+            return CLIExecutionResult(exitCode: 0, stdout: out)
+        }
+    }
+
+    private static func runDemote(
+        id: String,
+        deletePlist: Bool,
+        json: Bool,
+        context: CLIRuntimeContext
+    ) async throws -> CLIExecutionResult {
+        let info = try await resolveServiceAndState(id: id, context: context)
+        let outcome = try context.launchAgentManager.demote(
+            service: info.service,
+            deletePlist: deletePlist,
+            launchdSnapshot: info.launchdSnap,
+            serviceStore: context.serviceStore
+        )
+        let out = json
+            ? CLIJSON.encodeEnvelope(command: "demote", data: outcome.service, date: context.clock.nowDate())
+            : "Demoted '\(id)' to mode 'loft'.\n"
+        return CLIExecutionResult(exitCode: 0, stdout: out)
+    }
+
+    static func runLogs(
+        id: String,
+        lines: Int,
+        follow: Bool,
+        json: Bool,
+        context: CLIRuntimeContext,
+        followIterations: Int? = nil
+    ) async throws -> CLIExecutionResult {
+        let registry = try context.serviceStore.load()
+        guard let svc = registry.services.first(where: { $0.id == id }) else {
+            throw LoftError(code: .notFound, message: "Service '\(id)' not found.")
+        }
+        let logURL: URL = svc.mode == .launchd
+            ? (svc.launchd.plistPath.flatMap { _ in context.paths.launchdLogURL(for: id) }
+                ?? context.paths.launchdLogURL(for: id))
+            : context.paths.modeALogURL(for: id)
+        let cfg = try context.configStore.load()
+        let initial = try ManagedProcessRunner.readLogTail(
+            logURL: logURL,
+            maxLines: min(lines, cfg.ui.logBufferLines),
+            maxBytes: cfg.ui.logBufferMaxBytes
+        )
+
+        if !follow {
+            let out = json
+                ? CLIJSON.encodeEnvelope(command: "logs", data: initial, date: context.clock.nowDate())
+                : (initial.lines.isEmpty ? "" : initial.lines.joined(separator: "\n") + "\n")
+            return CLIExecutionResult(exitCode: 0, stdout: out)
+        }
+
+        let maxPoll = followIterations ?? 60
+        for line in initial.lines {
+            emitFollowLine(line, json: json, context: context)
+        }
+        var offset = initial.nextOffset
+        for _ in 0..<maxPoll {
+            try await context.clock.sleep(nanoseconds: 250_000_000)
+            if let chunk = readNewLines(at: logURL, fromOffset: &offset) {
+                for line in chunk {
+                    emitFollowLine(line, json: json, context: context)
+                }
+            }
+        }
+        if json {
+            let endFrame = LogFrameEvent(event: "end", ts: context.clock.nowDate(), message: "eof")
+            if let data = try? CLIJSON.makeEncoder(pretty: false).encode(endFrame),
+               let str = String(data: data, encoding: .utf8) {
+                context.stdoutHandler(str + "\n")
+            }
+        }
+        return CLIExecutionResult(exitCode: 0, stdout: "")
+    }
+
+    private static func emitFollowLine(_ line: String, json: Bool, context: CLIRuntimeContext) {
+        if json {
+            let frame = LogFrameEvent(event: "line", ts: context.clock.nowDate(), line: line)
+            if let data = try? CLIJSON.makeEncoder(pretty: false).encode(frame),
+               let str = String(data: data, encoding: .utf8) {
+                context.stdoutHandler(str + "\n")
+            }
+        } else {
+            context.stdoutHandler(line + "\n")
+        }
+    }
+
+    private static func readNewLines(at url: URL, fromOffset offset: inout UInt64) -> [String]? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        guard let end = try? handle.seekToEnd(), end > offset else { return nil }
+        try? handle.seek(toOffset: offset)
+        let data = handle.readDataToEndOfFile()
+        offset = end
+        guard let text = String(data: data, encoding: .utf8), !text.isEmpty else { return nil }
+        return text.components(separatedBy: .newlines).filter { !$0.isEmpty }
+    }
+}
