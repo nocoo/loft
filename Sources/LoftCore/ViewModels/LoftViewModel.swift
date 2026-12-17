@@ -172,19 +172,20 @@ public final class LoftViewModel {
     }
 
     private func pruneStaleForceTokens(against snap: ScanSnapshot) {
+        guard !pendingForceTokens.isEmpty else { return }
         let nowEpoch = context.clock.nowDate().timeIntervalSince1970
         let activeGroups = snap.groups.filter { $0.serviceState != .stopped && !$0.trees.isEmpty }
-        let activeByKey: [String: Set<ProcessIdentity>] = Dictionary(
-            uniqueKeysWithValues: activeGroups.map { group in
-                let ids = Set(
-                    group.trees.flatMap(\.allNodes).map {
-                        ProcessIdentity(pid: $0.pid, startTimeEpochUs: $0.startTimeEpochUs)
-                    }
-                )
-                return (group.projectKey, ids)
-            }
-        )
-        let allActiveInstances = Set(activeByKey.values.flatMap { $0 })
+        var activeByKey: [String: Set<ProcessIdentity>] = [:]
+        var allActiveInstances = Set<ProcessIdentity>()
+        for group in activeGroups {
+            let ids = Set(
+                group.trees.flatMap(\.allNodes).map {
+                    ProcessIdentity(pid: $0.pid, startTimeEpochUs: $0.startTimeEpochUs)
+                }
+            )
+            activeByKey[group.projectKey, default: []].formUnion(ids)
+            allActiveInstances.formUnion(ids)
+        }
         pendingForceTokens = pendingForceTokens.filter { key, token in
             guard !token.consumed && token.expiresAtEpochSec > nowEpoch else { return false }
             let tokenIDs = token.survivingInstances.map {

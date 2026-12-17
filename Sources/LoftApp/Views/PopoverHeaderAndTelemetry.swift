@@ -22,7 +22,10 @@ struct PopoverHeroHeaderView: View {
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(LoftTheme.inkPrimary)
                     if viewModel.telemetryReadiness == .stale {
-                        Text("Showing last snapshot")
+                        let timeStr = viewModel.lastSuccessfulScanAt.map {
+                            DateFormatter.localizedString(from: $0, dateStyle: .none, timeStyle: .short)
+                        } ?? "unknown"
+                        Text("Stale · \(timeStr)")
                             .font(.system(size: 10.5))
                             .foregroundStyle(LoftTheme.amber)
                     }

@@ -294,9 +294,18 @@ extension CLIApplication {
                 try context.launchAgentManager.stop(service: svc, snapshot: snap)
             } else {
                 let info = try await resolveServiceAndState(id: svc.id, context: context)
-                if info.report.state == .runningManaged || info.report.state == .runningExternal,
-                   !info.report.matchedTrees.isEmpty {
-                    try await stopMatchedExternal(svc, report: info.report, config: info.config, context: context)
+                switch info.report.state {
+                case .runningManaged, .runningExternal:
+                    if !info.report.matchedTrees.isEmpty {
+                        try await stopMatchedExternal(svc, report: info.report, config: info.config, context: context)
+                    }
+                case .ambiguous:
+                    throw LoftError(
+                        code: .ambiguousTarget,
+                        message: "Service '\(svc.id)' is ambiguous across live trees; resolve or omit --unload."
+                    )
+                case .stopped, .portConflict:
+                    break
                 }
             }
         }

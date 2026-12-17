@@ -244,9 +244,17 @@ extension LoftViewModel {
                 arguments: ["promote", service.id, "--label", resolvedLabel, "--no-start", "--json"]
             ) { _ in self.context }
             if res.exitCode != 0 {
-                try? context.serviceStore.remove(id: service.id)
-                services = (try? context.serviceStore.load().services) ?? services
-                return .failure(LoftError(code: .runtimeError, message: Self.extractCLIErrorMessage(from: res)))
+                let promoteMsg = Self.extractCLIErrorMessage(from: res)
+                do {
+                    try context.serviceStore.remove(id: service.id)
+                    services = (try? context.serviceStore.load().services) ?? services
+                    return .failure(LoftError(code: .runtimeError, message: promoteMsg))
+                } catch {
+                    services = (try? context.serviceStore.load().services) ?? services
+                    let combined = "\(promoteMsg) (rollback failed: \(error.localizedDescription); "
+                        + "registration '\(service.id)' may remain as Mode A)"
+                    return .failure(LoftError(code: .runtimeError, message: combined))
+                }
             }
         }
         await refreshNow(forceLaunchd: true)

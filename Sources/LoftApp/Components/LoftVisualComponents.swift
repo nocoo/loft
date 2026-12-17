@@ -6,59 +6,46 @@ struct ServiceStatusPresentation {
     let tint: Color
     let canStart: Bool
     let canStop: Bool
+    let canTakeover: Bool
     let needsAttention: Bool
 
     static func resolve(state: ServiceRuntimeState?, hasSnapshot: Bool) -> ServiceStatusPresentation {
         switch state {
         case .runningManaged:
-            return ServiceStatusPresentation(
-                label: "Running",
-                tint: LoftTheme.mint,
-                canStart: false,
-                canStop: true,
-                needsAttention: false
-            )
+            return Self.initPresentation("Running", LoftTheme.mint, stop: true)
         case .runningExternal:
-            return ServiceStatusPresentation(
-                label: "External",
-                tint: LoftTheme.cobalt,
-                canStart: false,
-                canStop: true,
-                needsAttention: false
-            )
+            return Self.initPresentation("External", LoftTheme.cobalt, stop: true, takeover: true)
         case .portConflict:
-            return ServiceStatusPresentation(
-                label: "Port Conflict",
-                tint: LoftTheme.amber,
-                canStart: false,
-                canStop: false,
-                needsAttention: true
-            )
+            return Self.initPresentation("Port Conflict", LoftTheme.amber, attention: true)
         case .ambiguous:
-            return ServiceStatusPresentation(
-                label: "Ambiguous",
-                tint: LoftTheme.amber,
-                canStart: false,
-                canStop: false,
-                needsAttention: true
-            )
+            return Self.initPresentation("Ambiguous", LoftTheme.amber, attention: true)
         case .stopped:
-            return ServiceStatusPresentation(
-                label: "Stopped",
-                tint: LoftTheme.inkTertiary,
-                canStart: true,
-                canStop: false,
-                needsAttention: false
-            )
+            return Self.initPresentation("Stopped", LoftTheme.inkTertiary, start: true)
         case .none:
-            return ServiceStatusPresentation(
-                label: hasSnapshot ? "Stopped" : "Scanning…",
-                tint: LoftTheme.inkTertiary,
-                canStart: hasSnapshot,
-                canStop: false,
-                needsAttention: false
+            return Self.initPresentation(
+                hasSnapshot ? "Stopped" : "Scanning…",
+                LoftTheme.inkTertiary,
+                start: hasSnapshot
             )
         }
+    }
+
+    private static func initPresentation(
+        _ label: String,
+        _ tint: Color,
+        start: Bool = false,
+        stop: Bool = false,
+        takeover: Bool = false,
+        attention: Bool = false
+    ) -> ServiceStatusPresentation {
+        ServiceStatusPresentation(
+            label: label,
+            tint: tint,
+            canStart: start,
+            canStop: stop,
+            canTakeover: takeover,
+            needsAttention: attention
+        )
     }
 }
 
@@ -160,20 +147,20 @@ struct SegmentedBarSparkline: View {
     var mutedAccent: Color = LoftTheme.cobaltChartMuted
 
     var body: some View {
-        let padded = normalizedSlots()
+        let slots = normalizedSlots()
         HStack(alignment: .bottom, spacing: 3) {
-            ForEach(Array(padded.enumerated()), id: \.offset) { idx, ratio in
-                let isRecent = idx >= padded.count - 3
-                if ratio <= 0.02 {
-                    RoundedRectangle(cornerRadius: 1, style: .continuous)
-                        .fill(LoftTheme.inkTertiary.opacity(0.45))
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 2)
-                } else {
+            ForEach(Array(slots.enumerated()), id: \.offset) { idx, ratio in
+                let isRecent = idx >= slots.count - 3
+                if let ratio {
                     RoundedRectangle(cornerRadius: 1.5, style: .continuous)
                         .fill(isRecent ? accent : mutedAccent)
                         .frame(maxWidth: .infinity)
                         .frame(height: max(3, CGFloat(ratio) * 20))
+                } else {
+                    RoundedRectangle(cornerRadius: 1, style: .continuous)
+                        .fill(LoftTheme.inkTertiary.opacity(0.45))
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 2)
                 }
             }
         }
@@ -181,12 +168,12 @@ struct SegmentedBarSparkline: View {
         .accessibilityHidden(true)
     }
 
-    private func normalizedSlots() -> [Double] {
-        guard !samples.isEmpty else { return Array(repeating: 0.0, count: slotCount) }
+    private func normalizedSlots() -> [Double?] {
+        guard !samples.isEmpty else { return Array(repeating: nil, count: slotCount) }
         let maxVal = max(peakHint, samples.max() ?? 0, 1.0)
-        let tail = samples.suffix(slotCount).map { min(1.0, max(0.0, $0 / maxVal)) }
+        let tail: [Double?] = samples.suffix(slotCount).map { min(1.0, max(0.0, $0 / maxVal)) }
         let padCount = max(0, slotCount - tail.count)
-        return Array(repeating: 0.0, count: padCount) + tail
+        return Array(repeating: nil, count: padCount) + tail
     }
 }
 

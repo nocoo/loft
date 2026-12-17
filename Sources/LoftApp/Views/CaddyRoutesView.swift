@@ -214,17 +214,17 @@ struct CaddyRoutesView: View {
     }
 
     private func upstreamStatus(for route: CaddyRoute, activePorts: Set<Int>) -> RouteStatusStyle {
+        guard let port = route.upstreamPort else {
+            return RouteStatusStyle(
+                label: "Unparsed",
+                dotTint: LoftTheme.inkTertiary,
+                badgeTint: LoftTheme.inkTertiary
+            )
+        }
         switch route.scope {
         case .remote:
             return RouteStatusStyle(label: "Remote Upstream", dotTint: LoftTheme.indigo, badgeTint: LoftTheme.indigo)
         case .local:
-            guard let port = route.upstreamPort else {
-                return RouteStatusStyle(
-                    label: "Unparsed",
-                    dotTint: LoftTheme.inkTertiary,
-                    badgeTint: LoftTheme.inkTertiary
-                )
-            }
             if activePorts.contains(port) {
                 return RouteStatusStyle(label: "Local Listening", dotTint: LoftTheme.mint, badgeTint: LoftTheme.mint)
             }

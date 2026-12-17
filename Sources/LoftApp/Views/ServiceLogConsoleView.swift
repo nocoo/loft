@@ -1,12 +1,64 @@
 import AppKit
 import LoftCore
+import Observation
 import SwiftUI
+
+@MainActor
+@Observable
+final class ServiceLogLoader {
+    var logLines: [String] = []
+    var logLoadError: String?
+    private var requestToken = 0
+    private var activeTask: Task<Void, Never>?
+
+    func reload(serviceID: String, isLaunchd: Bool, clearExisting: Bool) {
+        activeTask?.cancel()
+        requestToken += 1
+        let token = requestToken
+        if clearExisting {
+            logLines = []
+            logLoadError = nil
+        }
+        activeTask = Task { [weak self] in
+            let outcome = await Self.readTailOnBackground(serviceID: serviceID, isLaunchd: isLaunchd)
+            guard let self, !Task.isCancelled, self.requestToken == token else { return }
+            switch outcome {
+            case let .success(lines):
+                self.logLoadError = nil
+                self.logLines = lines
+            case let .failure(err):
+                self.logLoadError = err.message
+                self.logLines = []
+            }
+        }
+    }
+
+    private static func readTailOnBackground(
+        serviceID: String,
+        isLaunchd: Bool
+    ) async -> Result<[String], LoftError> {
+        await Task.detached(priority: .userInitiated) {
+            do {
+                let paths = try ConfigPaths.resolve()
+                let logURL = isLaunchd ? paths.launchdLogURL(for: serviceID) : paths.modeALogURL(for: serviceID)
+                guard FileManager.default.fileExists(atPath: logURL.path) else {
+                    return .success([])
+                }
+                let lines = try ManagedProcessRunner.readLogTail(logURL: logURL, maxLines: 500).lines
+                return .success(lines)
+            } catch let err as LoftError {
+                return .failure(err)
+            } catch {
+                return .failure(LoftError(code: .runtimeError, message: error.localizedDescription))
+            }
+        }.value
+    }
+}
 
 struct ServiceLogConsoleView: View {
     let service: ServiceDefinition
     @State private var logFilter = ""
-    @State private var logLines: [String] = []
-    @State private var logLoadError: String?
+    @State private var loader = ServiceLogLoader()
     @FocusState private var isFilterFocused: Bool
 
     var body: some View {
@@ -23,12 +75,16 @@ struct ServiceLogConsoleView: View {
                 .keyboardShortcut("f", modifiers: .command)
                 .accessibilityHidden(true)
         )
-        .onAppear { reloadLogs() }
+        .onAppear {
+            loader.reload(serviceID: service.id, isLaunchd: service.mode == .launchd, clearExisting: false)
+        }
         .onChange(of: service.id) { _, _ in
             logFilter = ""
-            reloadLogs()
+            loader.reload(serviceID: service.id, isLaunchd: service.mode == .launchd, clearExisting: true)
         }
-        .onChange(of: service.mode) { _, _ in reloadLogs() }
+        .onChange(of: service.mode) { _, _ in
+            loader.reload(serviceID: service.id, isLaunchd: service.mode == .launchd, clearExisting: false)
+        }
     }
 
     private var logHeaderToolbar: some View {
@@ -45,9 +101,11 @@ struct ServiceLogConsoleView: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .disabled(filteredLogs.isEmpty)
-                Button("Reload") { reloadLogs() }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                Button("Reload") {
+                    loader.reload(serviceID: service.id, isLaunchd: service.mode == .launchd, clearExisting: false)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
             }
             VStack(spacing: 6) {
                 HStack(spacing: 6) {
@@ -58,7 +116,9 @@ struct ServiceLogConsoleView: View {
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                         .disabled(filteredLogs.isEmpty)
-                    LoftGhostIconButton(systemImage: "arrow.clockwise", help: "Reload Logs") { reloadLogs() }
+                    LoftGhostIconButton(systemImage: "arrow.clockwise", help: "Reload Logs") {
+                        loader.reload(serviceID: service.id, isLaunchd: service.mode == .launchd, clearExisting: false)
+                    }
                 }
                 filterTextField
             }
@@ -77,14 +137,14 @@ struct ServiceLogConsoleView: View {
 
     private var consoleBody: some View {
         Group {
-            if let logLoadError {
-                Text("Failed to read log: \(logLoadError)")
+            if let loadError = loader.logLoadError {
+                Text("Failed to read log: \(loadError)")
                     .font(.system(size: 11.5, design: .monospaced))
                     .foregroundStyle(Color(red: 0.99, green: 0.55, blue: 0.60))
                     .padding(10)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if filteredLogs.isEmpty {
-                Text(logLines.isEmpty ? "No log output captured yet." : "No lines match filter.")
+                Text(loader.logLines.isEmpty ? "No log output captured yet." : "No lines match filter.")
                     .font(.system(size: 11.5, design: .monospaced))
                     .foregroundStyle(Color(white: 0.65))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -109,8 +169,8 @@ struct ServiceLogConsoleView: View {
 
     private var filteredLogs: [String] {
         let query = logFilter.trimmingCharacters(in: .whitespaces).lowercased()
-        if query.isEmpty { return logLines }
-        return logLines.filter { $0.lowercased().contains(query) }
+        if query.isEmpty { return loader.logLines }
+        return loader.logLines.filter { $0.lowercased().contains(query) }
     }
 
     private func lineColor(_ line: String) -> Color {
@@ -127,36 +187,5 @@ struct ServiceLogConsoleView: View {
     private func copyLogs() {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(filteredLogs.joined(separator: "\n"), forType: .string)
-    }
-
-    private func reloadLogs() {
-        let serviceID = service.id
-        let isLaunchd = service.mode == .launchd
-        Task.detached(priority: .userInitiated) {
-            do {
-                let paths = try ConfigPaths.resolve()
-                let logURL = isLaunchd ? paths.launchdLogURL(for: serviceID) : paths.modeALogURL(for: serviceID)
-                guard FileManager.default.fileExists(atPath: logURL.path) else {
-                    await MainActor.run {
-                        guard self.service.id == serviceID else { return }
-                        self.logLoadError = nil
-                        self.logLines = []
-                    }
-                    return
-                }
-                let lines = try ManagedProcessRunner.readLogTail(logURL: logURL, maxLines: 500).lines
-                await MainActor.run {
-                    guard self.service.id == serviceID else { return }
-                    self.logLoadError = nil
-                    self.logLines = lines
-                }
-            } catch {
-                await MainActor.run {
-                    guard self.service.id == serviceID else { return }
-                    self.logLoadError = error.localizedDescription
-                    self.logLines = []
-                }
-            }
-        }
     }
 }

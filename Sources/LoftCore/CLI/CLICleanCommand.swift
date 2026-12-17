@@ -267,7 +267,7 @@ extension CLIApplication {
     private static func reverifyTarget(_ target: CleanTarget, spec: CleanRunSpec) async -> CleanTarget? {
         guard let freshEnv = try? await scanFresh(context: spec.context, noCaddy: true) else { return nil }
         let matched = freshEnv.snapshot.groups
-            .filter { $0.section == .dev }
+            .filter { $0.section == .dev && $0.projectKey == target.group.projectKey }
             .flatMap { grp in grp.trees.map { (grp, $0) } }
             .first {
                 $0.1.origin.kind == .codingAgent

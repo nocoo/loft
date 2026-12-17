@@ -107,9 +107,14 @@ struct PortsDashboardView: View {
     private var caddyIngressCard: some View {
         let status = caddyBadgeInfo()
         let caddy = viewModel.snapshot?.caddyStatus ?? CaddyStatus()
-        let routeText = (viewModel.telemetryReadiness == .ready || viewModel.telemetryReadiness == .stale)
-            && viewModel.config.caddy.enabled && caddy.reachable
-            ? "\(caddy.routeCount)" : "—"
+        let hasValidSnapshot = (viewModel.telemetryReadiness == .ready || viewModel.telemetryReadiness == .stale)
+            && viewModel.config.caddy.enabled
+        let routeText = hasValidSnapshot && caddy.reachable ? "\(caddy.routeCount)" : "—"
+        let footerText: String = {
+            if !viewModel.config.caddy.enabled { return "Caddy discovery disabled" }
+            if !hasValidSnapshot { return "Waiting for telemetry scan" }
+            return "Port 443 \(caddy.listening443 ? "listening" : "inactive")"
+        }()
         return LoftBentoCard(padding: 11) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
@@ -131,7 +136,7 @@ struct PortsDashboardView: View {
                     }
                 }
                 .buttonStyle(.plain)
-                Text("Port 443 \(caddy.listening443 ? "listening" : "inactive")")
+                Text(footerText)
                     .font(.system(size: 10.5))
                     .foregroundStyle(LoftTheme.inkTertiary)
                     .lineLimit(1)
@@ -142,7 +147,8 @@ struct PortsDashboardView: View {
     private var alertsSummaryCard: some View {
         let count = viewModel.allAlerts.count
         let tint = count == 0 ? LoftTheme.mint : (viewModel.hasCriticalAlert ? LoftTheme.coral : LoftTheme.amber)
-        let badgeLabel = count == 0 ? "Clear" : (viewModel.hasCriticalAlert ? "Critical" : "Warning")
+        let badgeLabel = viewModel.telemetryReadiness == .stale ? "Stale"
+            : (count == 0 ? "Clear" : (viewModel.hasCriticalAlert ? "Critical" : "Warning"))
         return LoftBentoCard(padding: 11) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
@@ -150,7 +156,10 @@ struct PortsDashboardView: View {
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(LoftTheme.inkSecondary)
                     Spacer()
-                    LoftStatusBadge(text: badgeLabel, tint: tint)
+                    LoftStatusBadge(
+                        text: badgeLabel,
+                        tint: viewModel.telemetryReadiness == .stale ? LoftTheme.amber : tint
+                    )
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     Text(viewModel.snapshot == nil ? "—" : "\(count)")
@@ -174,7 +183,9 @@ struct PortsDashboardView: View {
         switch viewModel.telemetryReadiness {
         case .loading: return ("Checking…", LoftTheme.cobalt)
         case .failed: return ("Failed", LoftTheme.coral)
-        case .stale, .ready:
+        case .stale:
+            return ("Stale", LoftTheme.amber)
+        case .ready:
             let reachable = viewModel.snapshot?.caddyStatus.reachable == true
             return reachable ? ("Online", LoftTheme.mint) : ("Offline", LoftTheme.inkTertiary)
         }

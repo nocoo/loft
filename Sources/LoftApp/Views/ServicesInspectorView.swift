@@ -108,7 +108,11 @@ struct ServicesInspectorView: View {
             .padding(.vertical, 7)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(isSelected ? LoftTheme.cobalt.opacity(0.16) : Color.clear)
+                    .fill(isSelected ? LoftTheme.rowHoverSurface : Color.clear)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(isSelected ? LoftTheme.cobalt.opacity(0.45) : Color.clear, lineWidth: 1)
             )
             .contentShape(Rectangle())
         }
@@ -261,8 +265,12 @@ private struct ServiceInspectorDetailView: View {
             Button("Stop") { Task { await viewModel.stopGroup(group) } }
                 .buttonStyle(.bordered)
                 .tint(LoftTheme.coral)
-        } else if status.needsAttention {
+        } else if status.canTakeover {
             Button("Takeover") { Task { await viewModel.restartService(id: service.id, takeover: true) } }
+                .buttonStyle(.borderedProminent)
+                .tint(LoftTheme.amber)
+        } else if status.needsAttention {
+            Button("Refresh") { Task { await viewModel.refreshNow(forceLaunchd: true, forceCaddy: true) } }
                 .buttonStyle(.borderedProminent)
                 .tint(LoftTheme.amber)
         } else {

@@ -147,11 +147,15 @@ struct PopoverGroupCardView: View {
                 } else if status.canStop {
                     Button("View Logs") { onOpenLogs(svc) }
                     Button("Restart Service") { Task { await viewModel.restartService(id: svc.id) } }
+                    if status.canTakeover {
+                        Button("Takeover & Restart") {
+                            Task { await viewModel.restartService(id: svc.id, takeover: true) }
+                        }
+                    }
                     Button("Stop Service") { Task { await viewModel.stopGroup(group) } }
                         .disabled(isStopping)
                 } else {
-                    Button("View Logs & Conflict") { onOpenLogs(svc) }
-                    Button("Takeover & Restart") { Task { await viewModel.restartService(id: svc.id, takeover: true) } }
+                    Button("Inspect in Main Window") { onOpenLogs(svc) }
                 }
             } else if group.section == .dev {
                 Button("Save as Loft Service…") { onSaveGroup(group) }

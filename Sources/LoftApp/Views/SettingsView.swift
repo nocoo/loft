@@ -89,9 +89,10 @@ struct SettingsView: View {
                 Divider().overlay(LoftTheme.dividerColor)
 
                 VStack(alignment: .leading, spacing: 4) {
+                    let configMismatch = viewModel.config.ui.launchAtLogin != (loginStatus == .enabled)
                     HStack {
                         Toggle("Launch at Login", isOn: Binding(
-                            get: { viewModel.config.ui.launchAtLogin && loginStatus == .enabled },
+                            get: { loginStatus == .enabled },
                             set: { enabled in toggleLaunchAtLogin(enabled) }
                         ))
                         Spacer()
@@ -103,6 +104,18 @@ struct SettingsView: View {
                         Button("System Settings") { LoginItemService.shared.openSystemLoginSettings() }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
+                    }
+                    if configMismatch && loginStatus != .unsupportedInDevBuild {
+                        HStack(spacing: 6) {
+                            Text("Saved preference differs from System Settings.")
+                                .font(.system(size: 11))
+                                .foregroundStyle(LoftTheme.amber)
+                            Button("Sync Config") {
+                                mutateConfig { $0.ui.launchAtLogin = (loginStatus == .enabled) }
+                            }
+                            .buttonStyle(.borderless)
+                            .font(.system(size: 11, weight: .semibold))
+                        }
                     }
                     if let loginFeedback {
                         Text(loginFeedback)
@@ -184,7 +197,10 @@ struct SettingsView: View {
     }
 
     private var samplingAndAlertsCard: some View {
-        LoftBentoCard(padding: 14) {
+        let warnUpper = max(32768, viewModel.config.alerts.memoryWarnMB)
+        let critLower = max(viewModel.config.alerts.memoryWarnMB, 256)
+        let critUpper = max(32768, max(critLower, viewModel.config.alerts.memoryCriticalMB))
+        return LoftBentoCard(padding: 14) {
             VStack(alignment: .leading, spacing: 10) {
                 sectionTitle("Sampling & Memory Alerts", icon: "waveform.path.ecg")
                 Stepper(
@@ -216,7 +232,7 @@ struct SettingsView: View {
                             }
                         }
                     ),
-                    in: 256...32768,
+                    in: 256...warnUpper,
                     step: 256
                 )
                 Stepper(
@@ -229,7 +245,7 @@ struct SettingsView: View {
                             }
                         }
                     ),
-                    in: max(viewModel.config.alerts.memoryWarnMB, 256)...32768,
+                    in: critLower...critUpper,
                     step: 256
                 )
                 Toggle("Desktop Notifications", isOn: Binding(
@@ -306,7 +322,14 @@ private extension SettingsView {
         switch LoginItemService.shared.apply(enabled: enabled) {
         case let .success(status):
             loginStatus = status
-            mutateConfig { $0.ui.launchAtLogin = enabled }
+            let targetPref = (status == .enabled || status == .requiresApproval)
+            if let err = viewModel.saveConfig({
+                var next = viewModel.config
+                next.ui.launchAtLogin = targetPref
+                return next
+            }()) {
+                loginFeedback = "System status updated (\(status.rawValue)), but saving config failed: \(err)"
+            }
         case let .failure(err):
             loginStatus = LoginItemService.shared.currentStatus()
             loginFeedback = err.message

@@ -67,7 +67,10 @@ final class LoftViewModelRound3Tests: XCTestCase {
     }
 
     @MainActor
-    private func makeViewModel(clock: R3StubClock = R3StubClock()) -> LoftViewModel {
+    private func makeViewModel(
+        scanner: R3StubScanner = R3StubScanner(),
+        clock: R3StubClock = R3StubClock()
+    ) -> LoftViewModel {
         let paths = makePaths()
         let launchctl = R3StubLaunchctl()
         let inspector = LaunchdInspector(executor: launchctl, launchAgentsDir: paths.userLaunchAgentsDir, uid: 501)
@@ -92,7 +95,7 @@ final class LoftViewModelRound3Tests: XCTestCase {
             configStore: ConfigStore(paths: paths),
             serviceStore: ServiceStore(paths: paths),
             scanCoordinator: ScanCoordinator(
-                processScanner: R3StubScanner(),
+                processScanner: scanner,
                 launchdInspector: inspector,
                 caddyClient: caddy,
                 clock: clock
@@ -223,5 +226,85 @@ final class LoftViewModelRound3Tests: XCTestCase {
         await vm.cleanIdleAgents(dryRun: false)
         XCTAssertNil(vm.cleanPreviewState)
         XCTAssertEqual(vm.cleanStatusNotice, "Clean preview expired; preview again.")
+    }
+
+    @MainActor
+    func testRound3DuplicateKeyDifferentSectionsAndLargeMemory() {
+        let vm = makeViewModel()
+        var bigCfg = vm.config
+        bigCfg.alerts.memoryWarnMB = 49_152
+        bigCfg.alerts.memoryCriticalMB = 65_536
+        XCTAssertNil(vm.saveConfig(bigCfg))
+        XCTAssertEqual(vm.config.alerts.memoryCriticalMB, 65_536)
+
+        let devGroup = ServiceGroup(
+            projectKey: "repo:/workspace/shared",
+            section: .dev,
+            title: "Shared",
+            isOwnProject: true,
+            totalFootprintBytes: 100_000
+        )
+        let bgGroup = ServiceGroup(
+            projectKey: "repo:/workspace/shared",
+            section: .background,
+            title: "Shared Bg",
+            isOwnProject: false,
+            totalFootprintBytes: 200_000
+        )
+        XCTAssertTrue(vm.applySnapshot(ScanSnapshot(
+            generation: 1,
+            coverage: ScanCoverage(),
+            groups: [devGroup, bgGroup],
+            alerts: [],
+            caddyStatus: CaddyStatus(),
+            launchdAvailability: .available
+        )))
+        XCTAssertEqual(vm.snapshot?.groups.count, 2)
+    }
+
+    @MainActor
+    func testRound3AmbiguousStopAndRemoveAbortsAndKeepsRegistration() async {
+        let scanner = R3StubScanner()
+        scanner.processes = [
+            RawProcessInfo(
+                pid: 801,
+                ppid: 1,
+                pgid: 801,
+                uid: 501,
+                comm: "sleep",
+                startTimeEpochUs: 100,
+                executablePath: "/bin/sleep",
+                arguments: ["/bin/sleep", "10"],
+                cwd: tmpDir.path,
+                footprintBytes: 1000,
+                listeningSockets: [ListeningSocket(port: 8101, addresses: ["127.0.0.1"])]
+            ),
+            RawProcessInfo(
+                pid: 802,
+                ppid: 1,
+                pgid: 802,
+                uid: 501,
+                comm: "sleep",
+                startTimeEpochUs: 200,
+                executablePath: "/bin/sleep",
+                arguments: ["/bin/sleep", "10"],
+                cwd: tmpDir.path,
+                footprintBytes: 1000,
+                listeningSockets: [ListeningSocket(port: 8102, addresses: ["127.0.0.1"])]
+            )
+        ]
+        let vm = makeViewModel(scanner: scanner)
+        let svc = ServiceDefinition(
+            id: "ambig",
+            name: "Ambig",
+            mode: .loft,
+            cwd: tmpDir.path,
+            command: ["/bin/sleep", "10"]
+        )
+        let res = await vm.submitService(svc)
+        if case let .failure(err) = res { XCTFail("Unexpected create error \(err)") }
+        await vm.removeService(id: "ambig", unload: true, deletePlist: false)
+        XCTAssertNotNil(vm.actionError)
+        XCTAssertNotNil(vm.services.first { $0.id == "ambig" })
     }
 }
