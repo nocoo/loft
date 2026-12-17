@@ -166,6 +166,22 @@ public final class DarwinProcessScanner: ProcessSnapshotProvider, @unchecked Sen
         }
     }
 
+    public func inspectLiveIdentity(pid: Int32) -> LiveProcessIdentity? {
+        guard let bsd = readBSDInfo(pid: pid) else { return nil }
+        let startUs = Int64(bsd.pbi_start_tvsec) * 1_000_000 + Int64(bsd.pbi_start_tvusec)
+        let exe = readExecutablePath(pid: pid)
+        var out = SocketScanOutput()
+        scanSocketsForSinglePID(pid, into: &out)
+        let ports = Set((out.socketsByPID[pid] ?? []).map(\.port))
+        return LiveProcessIdentity(
+            pid: pid,
+            startTimeEpochUs: startUs,
+            uid: bsd.pbi_uid,
+            executablePath: exe,
+            listeningPorts: ports
+        )
+    }
+
     private static func extractCString<T>(from tuple: T) -> String {
         withUnsafeBytes(of: tuple) { raw in
             let bytes = Array(raw.prefix { $0 != 0 })

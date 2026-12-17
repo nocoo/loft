@@ -71,7 +71,11 @@ public struct ServiceDefinition: Sendable, Codable, Equatable, Identifiable {
         self.url = url
         self.logoPath = logoPath
         self.autoStartWithLoft = autoStartWithLoft
-        self.launchd = launchd ?? LaunchdConfig(label: "com.loft.service.\(id)")
+        self.launchd = launchd ?? LaunchdConfig(
+            label: "com.loft.service.\(id)",
+            keepAlive: mode == .launchd,
+            runAtLoad: mode == .launchd
+        )
     }
 }
 

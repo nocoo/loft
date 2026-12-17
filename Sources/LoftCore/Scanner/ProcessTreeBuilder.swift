@@ -196,28 +196,3 @@ struct BuildContext {
         return depth
     }
 }
-
-public enum ServiceMatcher {
-    public static func matchesExternal(tree: ProcessTree, definition: ServiceDefinition) -> Bool {
-        let normalizedSvcCWD = URL(fileURLWithPath: definition.cwd).resolvingSymlinksInPath().path
-        let rootCWD = tree.root.cwd.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }
-        guard rootCWD == normalizedSvcCWD, !definition.command.isEmpty else { return false }
-
-        let expectedExeBase = URL(fileURLWithPath: definition.command[0]).lastPathComponent
-        let rootArgs = tree.root.arguments
-        if !rootArgs.isEmpty {
-            let actualExeBase = tree.root.executablePath.map { URL(fileURLWithPath: $0).lastPathComponent }
-                ?? URL(fileURLWithPath: rootArgs[0]).lastPathComponent
-            guard actualExeBase == expectedExeBase else { return false }
-            guard Array(rootArgs.dropFirst()) == Array(definition.command.dropFirst()) else { return false }
-        } else {
-            guard tree.root.commandLine == definition.command.joined(separator: " ") else { return false }
-        }
-
-        if !definition.expectedPorts.isEmpty {
-            let treePorts = Set(tree.listeningSockets.map(\.port))
-            guard Set(definition.expectedPorts).isSubset(of: treePorts) else { return false }
-        }
-        return true
-    }
-}

@@ -1,0 +1,318 @@
+import Darwin
+import Foundation
+
+public struct SafeTerminator: Sendable {
+    public static let systemBinaryPrefixes = [
+        "/System/", "/usr/bin/", "/usr/sbin/", "/usr/libexec/", "/bin/", "/sbin/", "/Library/Apple/"
+    ]
+
+    private let paths: ConfigPaths
+    private let signaler: any ProcessSignaling
+    private let identityChecker: any ProcessIdentityChecking
+    private let clock: any ClockProviding
+    private let currentUID: UInt32
+    private let selfPID: Int32
+    private let pollIntervalNs: UInt64
+    private let tokenTTLSeconds: TimeInterval
+
+    public init(
+        paths: ConfigPaths,
+        signaler: any ProcessSignaling = SystemProcessSignalAdapter(),
+        identityChecker: any ProcessIdentityChecking = SystemProcessSignalAdapter(),
+        clock: any ClockProviding = SystemClock(),
+        currentUID: UInt32 = getuid(),
+        selfPID: Int32 = ProcessInfo.processInfo.processIdentifier,
+        pollIntervalNs: UInt64 = 200_000_000,
+        tokenTTLSeconds: TimeInterval = 120
+    ) {
+        self.paths = paths
+        self.signaler = signaler
+        self.identityChecker = identityChecker
+        self.clock = clock
+        self.currentUID = currentUID
+        self.selfPID = selfPID
+        self.pollIntervalNs = pollIntervalNs
+        self.tokenTTLSeconds = tokenTTLSeconds
+    }
+
+    public func buildPlan(
+        group: ServiceGroup,
+        trees: [ProcessTree],
+        scope: CloseScope,
+        targetLabel: String,
+        config: TerminationConfig
+    ) throws -> ClosePlan {
+        guard currentUID != 0 else {
+            throw LoftError(code: .targetProtected, message: "Refusing process termination as root user (uid 0).")
+        }
+        switch scope {
+        case let .singlePid(pid):
+            return try buildSinglePidPlan(
+                group: group,
+                trees: trees,
+                pid: pid,
+                targetLabel: targetLabel,
+                config: config
+            )
+        case .tree:
+            return try buildTreePlan(trees: trees, targetLabel: targetLabel, config: config)
+        }
+    }
+
+    public func stop(
+        group: ServiceGroup,
+        trees: [ProcessTree],
+        scope: CloseScope = .tree,
+        targetLabel: String,
+        config: TerminationConfig,
+        timeoutOverrideSec: Int? = nil,
+        dryRun: Bool = false
+    ) async throws -> CloseOutcome {
+        let plan = try buildPlan(group: group, trees: trees, scope: scope, targetLabel: targetLabel, config: config)
+        if dryRun { return .dryRun(plan: plan) }
+
+        var signaledPIDs: [Int32] = []
+        var lockedNodes: [LockedTargetNode] = []
+        for target in plan.orderedNodes {
+            guard matchesLiveIdentity(target) else { continue }
+            lockedNodes.append(target)
+            let rc = signaler.sendSignal(SIGTERM, to: target.pid)
+            if rc == 0 {
+                signaledPIDs.append(target.pid)
+            } else if rc != ESRCH {
+                throw LoftError(
+                    code: .runtimeError,
+                    message: "Failed to send SIGTERM to pid \(target.pid): \(String(cString: strerror(rc)))"
+                )
+            }
+        }
+
+        let timeoutSec = max(1, min(30, timeoutOverrideSec ?? config.gracefulTimeoutSec))
+        let deadlineNs = clock.nowUptimeNs() + UInt64(timeoutSec) * 1_000_000_000
+        var surviving = survivingMatches(in: lockedNodes)
+        while !surviving.isEmpty && clock.nowUptimeNs() < deadlineNs {
+            try await clock.sleep(nanoseconds: pollIntervalNs)
+            surviving = survivingMatches(in: lockedNodes)
+        }
+
+        if surviving.isEmpty {
+            if let reassigned = checkPortReassignment(lockedPorts: plan.lockedPorts, lockedNodes: lockedNodes) {
+                return reassigned
+            }
+            return .stopped(signaledPIDs: signaledPIDs)
+        }
+
+        let token = try persistForceToken(targetLabel: targetLabel, scope: scope, surviving: surviving)
+        return .gracefulTimeout(token: token, survivingPIDs: surviving.map(\.pid))
+    }
+
+    public func redeemForceToken(
+        tokenId: String,
+        expectedTargetLabel: String? = nil
+    ) async throws -> ForceRedeemOutcome {
+        let token = try claimForceToken(tokenId: tokenId, expectedTargetLabel: expectedTargetLabel)
+        var killedPIDs: [Int32] = []
+        var alreadyExited: [Int32] = []
+        var targetsToPoll: [LockedTargetNode] = []
+
+        for target in token.survivingInstances {
+            guard matchesLiveIdentity(target) else {
+                alreadyExited.append(target.pid)
+                continue
+            }
+            let rc = signaler.sendSignal(SIGKILL, to: target.pid)
+            if rc == ESRCH {
+                alreadyExited.append(target.pid)
+            } else if rc == 0 {
+                killedPIDs.append(target.pid)
+                targetsToPoll.append(target)
+            } else {
+                throw LoftError(
+                    code: .runtimeError,
+                    message: "Failed to send SIGKILL to pid \(target.pid): \(String(cString: strerror(rc)))"
+                )
+            }
+        }
+
+        let deadlineNs = clock.nowUptimeNs() + 1_000_000_000
+        var remaining = survivingMatches(in: targetsToPoll)
+        while !remaining.isEmpty && clock.nowUptimeNs() < deadlineNs {
+            try await clock.sleep(nanoseconds: min(pollIntervalNs, 50_000_000))
+            remaining = survivingMatches(in: targetsToPoll)
+        }
+        if !remaining.isEmpty {
+            return .survivingAfterKill(survivingPIDs: remaining.map(\.pid))
+        }
+        return .killed(killedPIDs: killedPIDs, alreadyExitedPIDs: alreadyExited)
+    }
+
+    private func buildTreePlan(
+        trees: [ProcessTree],
+        targetLabel: String,
+        config: TerminationConfig
+    ) throws -> ClosePlan {
+        guard !trees.isEmpty else {
+            throw LoftError(code: .notFound, message: "No live processes found for '\(targetLabel)'.")
+        }
+        var seen = Set<Int32>()
+        var ordered: [LockedTargetNode] = []
+        for tree in trees {
+            if config.protectAppsAndSystem && tree.launchdStateUnknown {
+                throw LoftError(
+                    code: .targetProtected,
+                    message: "Target '\(targetLabel)' has unknown launchd state and is protected."
+                )
+            }
+            var nodesBottomUp: [ProcessNode] = []
+            collectBottomUp(node: tree.root, into: &nodesBottomUp)
+            for node in nodesBottomUp {
+                try validateNodeProtection(node: node, protectAppsAndSystem: config.protectAppsAndSystem)
+                if seen.insert(node.pid).inserted {
+                    ordered.append(lockSpec(for: node))
+                }
+            }
+        }
+        return ClosePlan(targetLabel: targetLabel, scope: .tree, orderedNodes: ordered)
+    }
+
+    private func buildSinglePidPlan(
+        group: ServiceGroup,
+        trees: [ProcessTree],
+        pid: Int32,
+        targetLabel: String,
+        config: TerminationConfig
+    ) throws -> ClosePlan {
+        guard group.section == .dev else {
+            throw LoftError(
+                code: .targetProtected,
+                message: "--single-pid is only allowed on My Projects & Dev trees."
+            )
+        }
+        for tree in trees {
+            guard let node = tree.allNodes.first(where: { $0.pid == pid }) else { continue }
+            guard node.pid != tree.root.pid, node.isLeaf else {
+                throw LoftError(
+                    code: .targetProtected,
+                    message: "PID \(pid) is not a verified leaf child inside tree '\(targetLabel)'."
+                )
+            }
+            guard node.role != .nonGuiLaunchdJobRoot else {
+                throw LoftError(code: .targetProtected, message: "PID \(pid) belongs to LaunchAgent and is protected.")
+            }
+            try validateNodeProtection(node: node, protectAppsAndSystem: config.protectAppsAndSystem)
+            return ClosePlan(targetLabel: targetLabel, scope: .singlePid(pid), orderedNodes: [lockSpec(for: node)])
+        }
+        throw LoftError(code: .notFound, message: "PID \(pid) does not belong to target '\(targetLabel)'.")
+    }
+
+    private func validateNodeProtection(node: ProcessNode, protectAppsAndSystem: Bool) throws {
+        if node.uid != currentUID {
+            throw LoftError(code: .targetProtected, message: "PID \(node.pid) is owned by another UID.")
+        }
+        if node.pid <= 1 || node.pid == selfPID || node.role == .selfSupervisor {
+            throw LoftError(code: .targetProtected, message: "PID \(node.pid) is Loft self or system init.")
+        }
+        if node.role == .launcherHost || node.role == .nonLauncherAppBundle {
+            throw LoftError(code: .targetProtected, message: "PID \(node.pid) (\(node.name)) is a protected app/host.")
+        }
+        if protectAppsAndSystem {
+            if node.role == .nonGuiLaunchdJobRoot {
+                throw LoftError(code: .targetProtected, message: "PID \(node.pid) is managed by LaunchAgent.")
+            }
+            if let exe = node.executablePath, Self.systemBinaryPrefixes.contains(where: { exe.hasPrefix($0) }) {
+                throw LoftError(code: .targetProtected, message: "PID \(node.pid) runs a protected system binary.")
+            }
+        }
+    }
+
+    private func collectBottomUp(node: ProcessNode, into out: inout [ProcessNode]) {
+        for child in node.children {
+            collectBottomUp(node: child, into: &out)
+        }
+        out.append(node)
+    }
+
+    private func lockSpec(for node: ProcessNode) -> LockedTargetNode {
+        LockedTargetNode(
+            pid: node.pid,
+            startTimeEpochUs: node.startTimeEpochUs,
+            uid: node.uid,
+            executablePath: node.executablePath,
+            listeningPorts: node.listeningSockets.map(\.port),
+            name: node.name
+        )
+    }
+
+    private func matchesLiveIdentity(_ target: LockedTargetNode) -> Bool {
+        guard let live = identityChecker.liveIdentity(pid: target.pid) else { return false }
+        guard live.startTimeEpochUs == target.startTimeEpochUs, live.uid == target.uid else { return false }
+        if let expectedExe = target.executablePath, live.executablePath != expectedExe {
+            return false
+        }
+        return true
+    }
+
+    private func survivingMatches(in targets: [LockedTargetNode]) -> [LockedTargetNode] {
+        targets.filter { matchesLiveIdentity($0) }
+    }
+
+    private func checkPortReassignment(lockedPorts: Set<Int>, lockedNodes: [LockedTargetNode]) -> CloseOutcome? {
+        guard !lockedPorts.isEmpty else { return nil }
+        let lockedPIDs = Set(lockedNodes.map(\.pid))
+        let owners = identityChecker.activePortOwners(ports: lockedPorts)
+        for port in lockedPorts.sorted() {
+            let foreign = (owners[port] ?? []).subtracting(lockedPIDs)
+            if !foreign.isEmpty {
+                return .portReassigned(port: port, ownerPIDs: foreign.sorted())
+            }
+        }
+        return nil
+    }
+
+    private func persistForceToken(
+        targetLabel: String,
+        scope: CloseScope,
+        surviving: [LockedTargetNode]
+    ) throws -> ForceCloseToken {
+        let token = ForceCloseToken(
+            savedTargetLabel: targetLabel,
+            scope: scope,
+            survivingInstances: surviving,
+            expiresAtEpochSec: clock.nowDate().timeIntervalSince1970 + tokenTTLSeconds
+        )
+        let data = try JSONEncoder().encode(token)
+        try FileLock.withLock(at: paths.tokensLockURL) {
+            let dest = paths.tokensDir.appendingPathComponent("\(ConfigPaths.sanitizeFilename(token.tokenId)).json")
+            try AtomicFileWriter.write(data, to: dest, permissions: 0o600)
+        }
+        return token
+    }
+
+    private func claimForceToken(tokenId: String, expectedTargetLabel: String?) throws -> ForceCloseToken {
+        let cleanId = ConfigPaths.sanitizeFilename(tokenId)
+        let tokenURL = paths.tokensDir.appendingPathComponent("\(cleanId).json")
+        return try FileLock.withLock(at: paths.tokensLockURL) {
+            guard FileManager.default.fileExists(atPath: tokenURL.path) else {
+                throw LoftError(code: .notFound, message: "Force token '\(tokenId)' not found.")
+            }
+            let data = try Data(contentsOf: tokenURL)
+            var token = try JSONDecoder().decode(ForceCloseToken.self, from: data)
+            if token.consumed {
+                throw LoftError(code: .invalidArgs, message: "Force token '\(tokenId)' was already consumed.")
+            }
+            if clock.nowDate().timeIntervalSince1970 > token.expiresAtEpochSec {
+                throw LoftError(code: .invalidArgs, message: "Force token '\(tokenId)' has expired.")
+            }
+            if let expectedTargetLabel, !expectedTargetLabel.isEmpty, expectedTargetLabel != token.savedTargetLabel {
+                throw LoftError(
+                    code: .invalidArgs,
+                    message: "Token belongs to '\(token.savedTargetLabel)', not '\(expectedTargetLabel)'."
+                )
+            }
+            token.consumed = true
+            let updated = try JSONEncoder().encode(token)
+            try AtomicFileWriter.write(updated, to: tokenURL, permissions: 0o600)
+            return token
+        }
+    }
+}
