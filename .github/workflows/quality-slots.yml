@@ -180,15 +180,16 @@ jobs:
       - name: Stage B1 release binaries
         shell: bash
         run: |
-          mkdir -p .b1-bins
+          mkdir -p b1-bins
           BIN_DIR="$(swift build -c release --show-bin-path)"
-          cp "${BIN_DIR}/LoftApp" .b1-bins/LoftApp
-          cp "${BIN_DIR}/loft" .b1-bins/loft
+          cp "${BIN_DIR}/LoftApp" b1-bins/LoftApp
+          cp "${BIN_DIR}/loft" b1-bins/loft
       - name: Upload B1 artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: b1-release-bins
-          path: .b1-bins/
+          path: b1-bins/
+          if-no-files-found: error
           retention-days: 1
       - name: Record tested SHA
         id: record-sha
@@ -310,12 +311,12 @@ jobs:
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: b1-release-bins
-          path: .b1-bins
+          path: b1-bins
       - name: Run CLI E2E against B1 binary
         shell: bash
         run: |
-          chmod +x .b1-bins/LoftApp .b1-bins/loft
-          LOFT_BIN="${PWD}/.b1-bins/loft" swift test --filter LoftE2ETests
+          chmod +x b1-bins/LoftApp b1-bins/loft
+          LOFT_BIN="${PWD}/b1-bins/loft" swift test --filter LoftE2ETests
       - name: Record tested SHA
         id: record-sha
         if: always()
@@ -337,12 +338,12 @@ jobs:
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: b1-release-bins
-          path: .b1-bins
+          path: b1-bins
       - name: Package Loft.app and verify bundle
         shell: bash
         run: |
-          chmod +x .b1-bins/LoftApp .b1-bins/loft
-          bash scripts/build.sh --prebuilt-dir "${PWD}/.b1-bins" --no-sign
+          chmod +x b1-bins/LoftApp b1-bins/loft
+          bash scripts/build.sh --prebuilt-dir "${PWD}/b1-bins" --no-sign
           test -x "build/release/Loft.app/Contents/MacOS/LoftApp"
           test -x "build/release/Loft.app/Contents/MacOS/loft"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' build/release/Loft.app/Contents/Info.plist)" = "LoftApp"

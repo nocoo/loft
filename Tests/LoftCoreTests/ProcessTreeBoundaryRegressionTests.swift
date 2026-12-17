@@ -1,0 +1,125 @@
+import Foundation
+import XCTest
+@testable import LoftCore
+
+final class ProcessTreeBoundaryRegressionTests: XCTestCase {
+    private func makeProc(
+        pid: Int32,
+        ppid: Int32 = 1,
+        comm: String,
+        exe: String,
+        args: [String] = [],
+        cwd: String? = nil,
+        ports: [Int] = []
+    ) -> RawProcessInfo {
+        RawProcessInfo(
+            pid: pid,
+            ppid: ppid,
+            pgid: pid,
+            uid: 501,
+            comm: comm,
+            startTimeEpochUs: Int64(pid) * 10,
+            executablePath: exe,
+            arguments: args,
+            cwd: cwd,
+            footprintBytes: 1000,
+            listeningSockets: ports.map { ListeningSocket(port: $0, addresses: ["127.0.0.1"]) }
+        )
+    }
+
+    private func makePidState(id: String, pid: Int32, exe: String) -> RuntimePidState {
+        RuntimePidState(
+            serviceId: id,
+            state: .running,
+            operationId: "op-\(id)",
+            pid: pid,
+            pgid: pid,
+            executablePath: exe,
+            startTimeEpochUs: Int64(pid) * 10,
+            owner: "cli",
+            logPath: "/tmp/\(id).log",
+            generation: 1,
+            startedAtEpochSec: 1
+        )
+    }
+
+    func testSelfSupervisorUnderLaunchdIsolatesChildren() {
+        var config = LoftConfig.default
+        config.ownership.projectRoots = ["/ws/personal"]
+
+        let runner = makeProc(pid: 100, comm: "Runner.Listener", exe: "/opt/runner/Runner.Listener")
+        let xctest = makeProc(pid: 200, ppid: 100, comm: "xctest", exe: "/usr/bin/xctest")
+        let listener = makeProc(
+            pid: 210,
+            ppid: 200,
+            comm: "python",
+            exe: "/opt/bin/python3",
+            cwd: "/ws/personal/app",
+            ports: [18080]
+        )
+        let managed = makeProc(
+            pid: 220,
+            ppid: 200,
+            comm: "python",
+            exe: "/opt/bin/python3",
+            args: ["python3", "-m", "http.server"],
+            cwd: "/tmp/svc"
+        )
+        let job = LaunchdJobInfo(label: "actions.runner.host", pid: 100, isApplicationGUI: false)
+        let def = ServiceDefinition(
+            id: "s1",
+            name: "S1",
+            mode: .loft,
+            cwd: "/tmp/svc",
+            command: ["python3", "-m", "http.server"]
+        )
+
+        let groups = ProcessTreeBuilder(config: config, currentUID: 501, selfPID: 200).build(
+            processes: [runner, xctest, listener, managed],
+            launchdSnapshot: LaunchdSnapshot(availability: .available, jobsByPID: [100: job], jobsByLabel: [:]),
+            services: [def],
+            pidStates: ["s1": makePidState(id: "s1", pid: 220, exe: "/opt/bin/python3")],
+            caddyRoutes: []
+        )
+
+        let allTrees = groups.flatMap(\.trees)
+        XCTAssertTrue(allTrees.contains { $0.root.pid == 210 })
+        XCTAssertTrue(allTrees.contains { $0.root.pid == 220 })
+        XCTAssertFalse(allTrees.contains { $0.root.pid == 100 && $0.allNodes.contains { $0.pid == 210 } })
+    }
+
+    func testInnerManagedRootUnderLaunchdIsNotSwallowed() {
+        let runner = makeProc(pid: 100, comm: "Runner.Listener", exe: "/opt/runner/Runner.Listener")
+        let shell = makeProc(pid: 300, ppid: 100, comm: "bash", exe: "/bin/bash")
+        let managed = makeProc(
+            pid: 310,
+            ppid: 300,
+            comm: "node",
+            exe: "/opt/bin/node",
+            args: ["node", "srv.js"],
+            cwd: "/tmp/inner",
+            ports: [18081]
+        )
+        let job = LaunchdJobInfo(label: "actions.runner.host", pid: 100, isApplicationGUI: false)
+        let def = ServiceDefinition(
+            id: "s2",
+            name: "S2",
+            mode: .loft,
+            cwd: "/tmp/inner",
+            command: ["node", "srv.js"],
+            expectedPorts: [18081]
+        )
+
+        let groups = ProcessTreeBuilder(config: .default, currentUID: 501, selfPID: 99999).build(
+            processes: [runner, shell, managed],
+            launchdSnapshot: LaunchdSnapshot(availability: .available, jobsByPID: [100: job], jobsByLabel: [:]),
+            services: [def],
+            pidStates: ["s2": makePidState(id: "s2", pid: 310, exe: "/opt/bin/node")],
+            caddyRoutes: []
+        )
+
+        let allTrees = groups.flatMap(\.trees)
+        XCTAssertTrue(allTrees.contains { $0.root.pid == 310 })
+        XCTAssertFalse(allTrees.contains { $0.root.pid == 100 && $0.allNodes.contains { $0.pid == 310 } })
+    }
+}
