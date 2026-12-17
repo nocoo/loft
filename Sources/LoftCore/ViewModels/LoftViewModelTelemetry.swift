@@ -7,6 +7,12 @@ public enum TelemetryReadiness: String, Sendable, Equatable {
     case ready
 }
 
+public enum CPUCoverageState: Sendable, Equatable {
+    case unavailable
+    case partial(sampled: Int, total: Int)
+    case complete
+}
+
 public enum PopoverFilter: String, Sendable, CaseIterable, Equatable {
     case all
     case services
@@ -57,8 +63,23 @@ extension LoftViewModel {
         telemetryGroups.reduce(0) { $0 + $1.trees.count }
     }
 
+    public var telemetryCPUCoverage: CPUCoverageState {
+        let liveGroups = telemetryGroups.filter { $0.serviceState != .stopped }
+        let activeGroups = liveGroups.filter {
+            !$0.trees.isEmpty || $0.totalFootprintBytes > 0 || $0.totalCPUPercent != nil
+        }
+        guard !activeGroups.isEmpty else { return .unavailable }
+        let sampledCount = activeGroups.filter { $0.totalCPUPercent != nil }.count
+        if sampledCount == 0 { return .unavailable }
+        if sampledCount < activeGroups.count {
+            return .partial(sampled: sampledCount, total: activeGroups.count)
+        }
+        return .complete
+    }
+
     public var telemetryCPUPercent: Double? {
-        let samples = telemetryGroups.compactMap(\.totalCPUPercent)
+        guard telemetryCPUCoverage != .unavailable else { return nil }
+        let samples = telemetryGroups.filter { $0.serviceState != .stopped }.compactMap(\.totalCPUPercent)
         guard !samples.isEmpty else { return nil }
         return samples.reduce(0, +)
     }
@@ -88,13 +109,24 @@ extension LoftViewModel {
     }
 
     public var hasActiveMemoryAlert: Bool {
-        snapshot?.alerts.contains { $0.status == .active && $0.type == .highMemory } ?? false
+        matchingActiveMemoryAlerts.isEmpty == false
     }
 
     public var hasActiveCriticalMemoryAlert: Bool {
-        snapshot?.alerts.contains {
-            $0.status == .active && $0.type == .highMemory && $0.severity == .critical
-        } ?? false
+        matchingActiveMemoryAlerts.contains { $0.severity == .critical }
+    }
+
+    private var matchingActiveMemoryAlerts: [AlertItem] {
+        guard let alerts = snapshot?.alerts else { return [] }
+        let scopedIDs = Set(telemetryGroups.map(\.id))
+        let scopedKeys = Set(telemetryGroups.map(\.projectKey))
+        return alerts.filter { alert in
+            guard alert.status == .active && alert.type == .highMemory else { return false }
+            if let groupID = alert.groupID {
+                return scopedIDs.contains(groupID)
+            }
+            return scopedKeys.contains(alert.targetKey)
+        }
     }
 
     public var topCPUGroup: ServiceGroup? {

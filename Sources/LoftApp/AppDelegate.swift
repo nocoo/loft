@@ -15,6 +15,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     private var pollingTask: Task<Void, Never>?
     private let windowRouter = MainWindowRouter()
     private var saveWindowController: NSWindowController?
+    private var saveWindowGroupKey: String?
+    private var saveWindowHasEdits = false
 
     override init() {
         let resolvedPaths = (try? ConfigPaths.resolve())
@@ -104,6 +106,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         }
         self.statusItem = item
         updateStatusBarTitle()
+        observeStatusBarUpdates()
+    }
+
+    private func observeStatusBarUpdates() {
+        withObservationTracking {
+            _ = viewModel.menuBarTitle
+            _ = viewModel.hasCriticalAlert
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.updateStatusBarTitle()
+                self.observeStatusBarUpdates()
+            }
+        }
     }
 
     private func setupPopover() {
@@ -178,21 +194,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
 
     func openSaveServiceWindow(for group: ServiceGroup) {
         if popover.isShown { popover.performClose(nil) }
-        saveWindowController?.close()
-        let root = SaveServiceSheetView(group: group, viewModel: viewModel) { [weak self] in
-            self?.saveWindowController?.close()
-            self?.saveWindowController = nil
+        if let existingWC = saveWindowController, let existingWindow = existingWC.window, existingWindow.isVisible {
+            if saveWindowGroupKey == group.projectKey {
+                existingWC.showWindow(nil)
+                NSApp.activate(ignoringOtherApps: true)
+                return
+            }
+            if saveWindowHasEdits && !confirmDiscardSaveDraft(existingTitle: existingWindow.title) {
+                existingWC.showWindow(nil)
+                NSApp.activate(ignoringOtherApps: true)
+                return
+            }
+            existingWC.close()
         }
-        let host = NSHostingController(rootView: root)
-        let window = NSWindow(contentViewController: host)
+        saveWindowGroupKey = group.projectKey
+        saveWindowHasEdits = false
+        let window = NSWindow()
         window.title = "Save Service — \(group.title)"
         window.styleMask = [.titled, .closable]
         window.isReleasedWhenClosed = false
         window.delegate = self
+        let root = SaveServiceSheetView(
+            group: group,
+            viewModel: viewModel,
+            onDirtyChange: { [weak self, weak window] dirty in
+                guard let self, self.saveWindowController?.window === window else { return }
+                self.saveWindowHasEdits = dirty
+            },
+            onClose: { [weak self, weak window] in
+                guard let self, let window, self.saveWindowController?.window === window else { return }
+                self.saveWindowController?.close()
+                self.saveWindowController = nil
+                self.saveWindowGroupKey = nil
+                self.saveWindowHasEdits = false
+            }
+        )
+        window.contentViewController = NSHostingController(rootView: root)
         let wc = NSWindowController(window: window)
         self.saveWindowController = wc
         wc.showWindow(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func confirmDiscardSaveDraft(existingTitle: String) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "Replace unsaved service draft?"
+        alert.informativeText = "\(existingTitle) has unsaved edits that will be lost."
+        alert.addButton(withTitle: "Discard & Switch")
+        alert.addButton(withTitle: "Keep Editing")
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -200,6 +250,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         if closing === saveWindowController?.window {
             saveWindowController?.contentViewController = nil
             saveWindowController = nil
+            saveWindowGroupKey = nil
+            saveWindowHasEdits = false
             return
         }
         guard closing === windowController?.window else { return }

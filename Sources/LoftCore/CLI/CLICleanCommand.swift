@@ -61,11 +61,41 @@ private struct CleanRunSpec {
 }
 
 extension CLIApplication {
-    static func runClean(
-        _ opts: CleanCommandOptions,
-        json: Bool,
+    static func previewCleanDirect(
+        thresholdSec: TimeInterval,
         context: CLIRuntimeContext
-    ) async throws -> CLIExecutionResult {
+    ) async throws -> (result: CleanResultData, targets: Set<CleanTargetIdentity>) {
+        var opts = CleanCommandOptions()
+        opts.agentIdleSec = thresholdSec
+        opts.dryRun = true
+        let env = try await scanFresh(context: context)
+        let daemonHistory = try await resolveCleanHistory(
+            opts: opts,
+            env: env,
+            thresholdSec: thresholdSec,
+            context: context
+        )
+        let candidates = selectCleanCandidates(
+            env: env,
+            history: daemonHistory,
+            opts: opts,
+            thresholdSec: thresholdSec,
+            nowDate: context.clock.nowDate()
+        )
+        let targets = Set(candidates.map {
+            CleanTargetIdentity(
+                projectKey: $0.group.projectKey,
+                rootPID: $0.tree.root.pid,
+                rootStartTimeEpochUs: $0.tree.root.startTimeEpochUs
+            )
+        })
+        return (dryRunPayload(candidates: candidates, byUptime: false), targets)
+    }
+
+    static func runCleanDirect(
+        _ opts: CleanCommandOptions,
+        context: CLIRuntimeContext
+    ) async throws -> CleanResultData {
         let env = try await scanFresh(context: context)
         let thresholdSec = opts.agentIdleSec ?? 4 * 3600
         let daemonHistory = try await resolveCleanHistory(
@@ -77,11 +107,11 @@ extension CLIApplication {
         let candidates = selectCleanCandidates(
             env: env,
             history: daemonHistory,
-            byUptime: opts.byUptime,
+            opts: opts,
             thresholdSec: thresholdSec,
             nowDate: context.clock.nowDate()
         )
-        let payload = opts.dryRun
+        return opts.dryRun
             ? dryRunPayload(candidates: candidates, byUptime: opts.byUptime)
             : try await executeCleanTargets(
                 candidates,
@@ -90,6 +120,14 @@ extension CLIApplication {
                 termination: env.config.termination,
                 context: context
             )
+    }
+
+    static func runClean(
+        _ opts: CleanCommandOptions,
+        json: Bool,
+        context: CLIRuntimeContext
+    ) async throws -> CLIExecutionResult {
+        let payload = try await runCleanDirect(opts, context: context)
         return formatCleanResult(payload, json: json, date: context.clock.nowDate())
     }
 
@@ -142,7 +180,7 @@ extension CLIApplication {
     private static func selectCleanCandidates(
         env: FreshScanEnvironment,
         history: DaemonHistorySnapshot?,
-        byUptime: Bool,
+        opts: CleanCommandOptions,
         thresholdSec: TimeInterval,
         nowDate: Date
     ) -> [CleanTarget] {
@@ -154,8 +192,16 @@ extension CLIApplication {
         var results: [CleanTarget] = []
         for group in env.snapshot.groups where group.section == .dev {
             for tree in group.trees where tree.origin.kind == .codingAgent {
+                if let allowed = opts.allowedTargets {
+                    let identity = CleanTargetIdentity(
+                        projectKey: group.projectKey,
+                        rootPID: tree.root.pid,
+                        rootStartTimeEpochUs: tree.root.startTimeEpochUs
+                    )
+                    if !allowed.contains(identity) { continue }
+                }
                 let ageSec = Double(max(0, nowUs - tree.root.startTimeEpochUs)) / 1_000_000
-                if byUptime {
+                if opts.byUptime {
                     if ageSec >= thresholdSec {
                         results.append(CleanTarget(group: group, tree: tree, ageSeconds: ageSec, idleSeconds: nil))
                     }

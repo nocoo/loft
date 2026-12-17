@@ -4,6 +4,7 @@ import SwiftUI
 struct SaveServiceSheetView: View {
     let group: ServiceGroup
     @Bindable var viewModel: LoftViewModel
+    var onDirtyChange: ((Bool) -> Void)?
     var onClose: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
 
@@ -16,9 +17,15 @@ struct SaveServiceSheetView: View {
     @State private var localError: String?
     @State private var isSaving = false
 
-    init(group: ServiceGroup, viewModel: LoftViewModel, onClose: (() -> Void)? = nil) {
+    init(
+        group: ServiceGroup,
+        viewModel: LoftViewModel,
+        onDirtyChange: ((Bool) -> Void)? = nil,
+        onClose: (() -> Void)? = nil
+    ) {
         self.group = group
         self.viewModel = viewModel
+        self.onDirtyChange = onDirtyChange
         self.onClose = onClose
         let singleTree = group.trees.count == 1 ? group.trees.first : nil
         let draft = singleTree.map { SaveServiceDraft.from(group: group, tree: $0) }
@@ -58,7 +65,7 @@ struct SaveServiceSheetView: View {
                 }
             }
 
-            if let errorMsg = localError ?? viewModel.actionError {
+            if let errorMsg = localError {
                 Text(errorMsg)
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(LoftTheme.coral)
@@ -66,19 +73,24 @@ struct SaveServiceSheetView: View {
 
             HStack {
                 Button("Cancel") { closeSheet() }
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(isSaving)
                 Spacer()
                 Button(isSaving ? "Saving…" : "Save Service") { submit() }
                     .buttonStyle(.borderedProminent)
                     .tint(LoftTheme.cobalt)
+                    .keyboardShortcut(.defaultAction)
                     .disabled(isSaving || (group.trees.count > 1 && selectedTreeID == nil))
             }
         }
         .padding(18)
         .frame(width: 450)
-        .onAppear {
-            localError = nil
-            viewModel.dismissActionError()
-        }
+        .onAppear { localError = nil }
+        .onChange(of: serviceID) { _, _ in onDirtyChange?(true) }
+        .onChange(of: displayName) { _, _ in onDirtyChange?(true) }
+        .onChange(of: workingDirectory) { _, _ in onDirtyChange?(true) }
+        .onChange(of: commandLine) { _, _ in onDirtyChange?(true) }
+        .onChange(of: portsText) { _, _ in onDirtyChange?(true) }
     }
 
     private var treePicker: some View {
@@ -101,6 +113,7 @@ struct SaveServiceSheetView: View {
                     workingDirectory = draft.cwd
                     commandLine = CommandTokenizer.format(draft.command)
                     portsText = draft.expectedPorts.map(String.init).joined(separator: ", ")
+                    onDirtyChange?(true)
                 }
             }
         }
@@ -127,32 +140,40 @@ struct SaveServiceSheetView: View {
             return
         }
         let args = CommandTokenizer.parse(commandLine)
-        let cwd = workingDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cwd.isEmpty, !args.isEmpty else {
+        guard !workingDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !args.isEmpty else {
             localError = "Working directory and command are required."
             return
         }
-        let ports = portsText.split(separator: ",")
-            .compactMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
-            .filter { (1...65535).contains($0) }
+        let ports: [Int]
+        switch ServiceFormValidator.parsePorts(portsText) {
+        case let .success(parsed): ports = parsed
+        case let .failure(err):
+            localError = err.message
+            return
+        }
         localError = nil
         isSaving = true
         let draft = SaveServiceDraft(
             id: trimmedID,
             name: displayName.isEmpty ? trimmedID : displayName,
-            cwd: cwd,
+            cwd: workingDirectory,
             command: args,
             expectedPorts: ports
         )
         Task {
-            let ok = await viewModel.saveTreeAsService(draft: draft)
+            let result = await viewModel.submitSaveDraft(draft)
             isSaving = false
-            if ok { closeSheet() }
+            switch result {
+            case .success:
+                onDirtyChange?(false)
+                closeSheet()
+            case let .failure(err):
+                localError = err.message
+            }
         }
     }
 
     private func closeSheet() {
-        viewModel.dismissActionError()
         if let onClose { onClose() } else { dismiss() }
     }
 }

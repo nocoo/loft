@@ -85,34 +85,38 @@ enum LoftTheme {
 
     // MARK: - Semantic Text Accents (>= 4.5:1 on both white/badge & dark card)
     static let cobalt = adaptive(
-        dark: NSColor(srgbRed: 0.220, green: 0.741, blue: 0.973, alpha: 1.0),
-        light: NSColor(srgbRed: 0.012, green: 0.412, blue: 0.631, alpha: 1.0)
+        dark: NSColor(srgbRed: 0.278, green: 0.776, blue: 0.992, alpha: 1.0),
+        light: NSColor(srgbRed: 0.008, green: 0.345, blue: 0.549, alpha: 1.0)
     )
     static let cyan = adaptive(
         dark: NSColor(srgbRed: 0.133, green: 0.827, blue: 0.933, alpha: 1.0),
         light: NSColor(srgbRed: 0.024, green: 0.435, blue: 0.541, alpha: 1.0)
     )
     static let indigo = adaptive(
-        dark: NSColor(srgbRed: 0.647, green: 0.706, blue: 0.988, alpha: 1.0),
+        dark: NSColor(srgbRed: 0.678, green: 0.733, blue: 0.996, alpha: 1.0),
         light: NSColor(srgbRed: 0.263, green: 0.220, blue: 0.792, alpha: 1.0)
     )
     static let mint = adaptive(
         dark: NSColor(srgbRed: 0.176, green: 0.831, blue: 0.749, alpha: 1.0),
-        light: NSColor(srgbRed: 0.051, green: 0.412, blue: 0.384, alpha: 1.0)
+        light: NSColor(srgbRed: 0.043, green: 0.388, blue: 0.361, alpha: 1.0)
     )
     static let amber = adaptive(
         dark: NSColor(srgbRed: 0.984, green: 0.749, blue: 0.141, alpha: 1.0),
-        light: NSColor(srgbRed: 0.631, green: 0.282, blue: 0.027, alpha: 1.0)
+        light: NSColor(srgbRed: 0.600, green: 0.263, blue: 0.020, alpha: 1.0)
     )
     static let coral = adaptive(
-        dark: NSColor(srgbRed: 0.984, green: 0.443, blue: 0.522, alpha: 1.0),
-        light: NSColor(srgbRed: 0.745, green: 0.071, blue: 0.235, alpha: 1.0)
+        dark: NSColor(srgbRed: 1.000, green: 0.510, blue: 0.580, alpha: 1.0),
+        light: NSColor(srgbRed: 0.686, green: 0.055, blue: 0.196, alpha: 1.0)
     )
 
-    // MARK: - Chart & Graphic Fill Accents
+    // MARK: - Chart & Graphic Fill Accents (>= 3.0:1 on Card Surface)
     static let cobaltChart = adaptive(
         dark: NSColor(srgbRed: 0.220, green: 0.741, blue: 0.973, alpha: 1.0),
-        light: NSColor(srgbRed: 0.008, green: 0.518, blue: 0.780, alpha: 1.0)
+        light: NSColor(srgbRed: 0.008, green: 0.447, blue: 0.690, alpha: 1.0)
+    )
+    static let cobaltChartMuted = adaptive(
+        dark: NSColor(srgbRed: 0.200, green: 0.569, blue: 0.776, alpha: 1.0),
+        light: NSColor(srgbRed: 0.094, green: 0.471, blue: 0.710, alpha: 1.0)
     )
     static let cardRadius: CGFloat = LoftMetrics.cardRadius
     static let wellRadius: CGFloat = LoftMetrics.wellRadius

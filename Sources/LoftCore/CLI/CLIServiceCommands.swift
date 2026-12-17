@@ -288,13 +288,22 @@ extension CLIApplication {
         guard let svc = registry.services.first(where: { $0.id == opts.id }) else {
             throw LoftError(code: .notFound, message: "Service '\(opts.id)' not found.")
         }
-        if svc.mode == .launchd && opts.unload {
-            let snap = context.launchdInspector.refresh(queryPrintForRunning: false)
-            try context.launchAgentManager.stop(service: svc, snapshot: snap)
+        if opts.unload {
+            if svc.mode == .launchd {
+                let snap = context.launchdInspector.refresh(queryPrintForRunning: false)
+                try context.launchAgentManager.stop(service: svc, snapshot: snap)
+            } else {
+                let info = try await resolveServiceAndState(id: svc.id, context: context)
+                if info.report.state == .runningManaged || info.report.state == .runningExternal,
+                   !info.report.matchedTrees.isEmpty {
+                    try await stopMatchedExternal(svc, report: info.report, config: info.config, context: context)
+                }
+            }
         }
         if svc.mode == .launchd && opts.deletePlist && svc.launchd.ownedByLoft,
-           let plistPath = svc.launchd.plistPath {
-            try? FileManager.default.removeItem(atPath: plistPath)
+           let plistPath = svc.launchd.plistPath,
+           FileManager.default.fileExists(atPath: plistPath) {
+            try FileManager.default.removeItem(atPath: plistPath)
         }
         try context.serviceStore.remove(id: opts.id)
         let out = json

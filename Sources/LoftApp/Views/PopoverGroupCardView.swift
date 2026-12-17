@@ -102,19 +102,30 @@ struct PopoverGroupCardView: View {
     }
 
     private func primaryQuickAction(isStopping: Bool) -> QuickActionSpec? {
-        if let svc = group.serviceDefinition, group.serviceState == .stopped {
-            return QuickActionSpec(
-                symbol: "play.fill",
-                tint: LoftTheme.cobalt,
-                help: "Start"
-            ) {
-                Task { await viewModel.startService(id: svc.id) }
+        if let svc = group.serviceDefinition {
+            let status = ServiceStatusPresentation.resolve(
+                state: group.serviceState,
+                hasSnapshot: viewModel.snapshot != nil
+            )
+            if status.canStart {
+                return QuickActionSpec(symbol: "play.fill", tint: LoftTheme.cobalt, help: "Start") {
+                    Task { await viewModel.startService(id: svc.id) }
+                }
             }
+            if status.canStop {
+                return QuickActionSpec(
+                    symbol: isStopping ? "hourglass" : "stop.fill",
+                    tint: LoftTheme.coral,
+                    help: isStopping ? "Stopping…" : "Stop"
+                ) {
+                    Task { await viewModel.stopGroup(group) }
+                }
+            }
+            return nil
         }
-        if group.serviceDefinition != nil || group.section == .dev {
-            let symbol = isStopping ? "hourglass" : "stop.fill"
+        if group.section == .dev {
             return QuickActionSpec(
-                symbol: symbol,
+                symbol: isStopping ? "hourglass" : "stop.fill",
                 tint: LoftTheme.coral,
                 help: isStopping ? "Stopping…" : "Stop"
             ) {
@@ -125,15 +136,22 @@ struct PopoverGroupCardView: View {
     }
 
     private func actionMenu(isStopping: Bool) -> some View {
-        Menu {
+        let status = ServiceStatusPresentation.resolve(
+            state: group.serviceState,
+            hasSnapshot: viewModel.snapshot != nil
+        )
+        return Menu {
             if let svc = group.serviceDefinition {
-                if group.serviceState == .stopped {
+                if status.canStart {
                     Button("Start Service") { Task { await viewModel.startService(id: svc.id) } }
-                } else {
+                } else if status.canStop {
                     Button("View Logs") { onOpenLogs(svc) }
                     Button("Restart Service") { Task { await viewModel.restartService(id: svc.id) } }
                     Button("Stop Service") { Task { await viewModel.stopGroup(group) } }
                         .disabled(isStopping)
+                } else {
+                    Button("View Logs & Conflict") { onOpenLogs(svc) }
+                    Button("Takeover & Restart") { Task { await viewModel.restartService(id: svc.id, takeover: true) } }
                 }
             } else if group.section == .dev {
                 Button("Save as Loft Service…") { onSaveGroup(group) }
@@ -184,10 +202,17 @@ struct PopoverGroupCardView: View {
     private var modeOrOriginPill: some View {
         if let svc = group.serviceDefinition {
             let isLaunchd = svc.mode == .launchd
-            let tint = isLaunchd ? LoftTheme.indigo : LoftTheme.cobalt
+            let baseTint = isLaunchd ? LoftTheme.indigo : LoftTheme.cobalt
             let base = isLaunchd ? "Launchd" : "Loft"
-            let label = group.serviceState == .stopped ? "\(base) · Off" : base
-            LoftStatusBadge(text: label, tint: group.serviceState == .stopped ? LoftTheme.inkTertiary : tint)
+            let status = ServiceStatusPresentation.resolve(
+                state: group.serviceState,
+                hasSnapshot: viewModel.snapshot != nil
+            )
+            let suffix = status.needsAttention ? " · \(status.label)"
+                : (group.serviceState == .stopped ? " · Off" : "")
+            let pillTint = status.needsAttention ? status.tint
+                : (group.serviceState == .stopped ? LoftTheme.inkTertiary : baseTint)
+            LoftStatusBadge(text: "\(base)\(suffix)", tint: pillTint)
         } else if let origin = group.trees.first?.origin, origin.kind != .unknown {
             Text(origin.label)
                 .font(.system(size: 10, weight: .medium))

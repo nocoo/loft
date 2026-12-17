@@ -1,11 +1,73 @@
+import LoftCore
 import SwiftUI
+
+struct ServiceStatusPresentation {
+    let label: String
+    let tint: Color
+    let canStart: Bool
+    let canStop: Bool
+    let needsAttention: Bool
+
+    static func resolve(state: ServiceRuntimeState?, hasSnapshot: Bool) -> ServiceStatusPresentation {
+        switch state {
+        case .runningManaged:
+            return ServiceStatusPresentation(
+                label: "Running",
+                tint: LoftTheme.mint,
+                canStart: false,
+                canStop: true,
+                needsAttention: false
+            )
+        case .runningExternal:
+            return ServiceStatusPresentation(
+                label: "External",
+                tint: LoftTheme.cobalt,
+                canStart: false,
+                canStop: true,
+                needsAttention: false
+            )
+        case .portConflict:
+            return ServiceStatusPresentation(
+                label: "Port Conflict",
+                tint: LoftTheme.amber,
+                canStart: false,
+                canStop: false,
+                needsAttention: true
+            )
+        case .ambiguous:
+            return ServiceStatusPresentation(
+                label: "Ambiguous",
+                tint: LoftTheme.amber,
+                canStart: false,
+                canStop: false,
+                needsAttention: true
+            )
+        case .stopped:
+            return ServiceStatusPresentation(
+                label: "Stopped",
+                tint: LoftTheme.inkTertiary,
+                canStart: true,
+                canStop: false,
+                needsAttention: false
+            )
+        case .none:
+            return ServiceStatusPresentation(
+                label: hasSnapshot ? "Stopped" : "Scanning…",
+                tint: LoftTheme.inkTertiary,
+                canStart: hasSnapshot,
+                canStop: false,
+                needsAttention: false
+            )
+        }
+    }
+}
 
 struct HealthRingEmblem: View {
     let color: Color
     var progress: Double?
 
     var body: some View {
-        let clamped = progress.map { min(1.0, max(0.08, $0)) }
+        let clamped = progress.map { min(1.0, max(0.0, $0)) }
         ZStack {
             Circle()
                 .stroke(color.opacity(0.24), lineWidth: 2.5)
@@ -95,6 +157,7 @@ struct SegmentedBarSparkline: View {
     var slotCount: Int = 16
     var peakHint: Double = 1.0
     var accent: Color = LoftTheme.cobaltChart
+    var mutedAccent: Color = LoftTheme.cobaltChartMuted
 
     var body: some View {
         let padded = normalizedSlots()
@@ -103,12 +166,12 @@ struct SegmentedBarSparkline: View {
                 let isRecent = idx >= padded.count - 3
                 if ratio <= 0.02 {
                     RoundedRectangle(cornerRadius: 1, style: .continuous)
-                        .fill(LoftTheme.inkTertiary.opacity(0.32))
+                        .fill(LoftTheme.inkTertiary.opacity(0.45))
                         .frame(maxWidth: .infinity)
                         .frame(height: 2)
                 } else {
                     RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                        .fill(isRecent ? accent : accent.opacity(0.68))
+                        .fill(isRecent ? accent : mutedAccent)
                         .frame(maxWidth: .infinity)
                         .frame(height: max(3, CGFloat(ratio) * 20))
                 }

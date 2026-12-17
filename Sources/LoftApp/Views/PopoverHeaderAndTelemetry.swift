@@ -104,7 +104,7 @@ struct PopoverTelemetryGridView: View {
         return LoftBentoCard(padding: 11) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Label("Dev Memory", systemImage: "memorychip")
+                    Label("Dev/Svc Mem", systemImage: "memorychip")
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(LoftTheme.inkSecondary)
                     Spacer()
@@ -143,7 +143,7 @@ struct PopoverTelemetryGridView: View {
         return LoftBentoCard(padding: 11) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Label("Dev CPU", systemImage: "cpu")
+                    Label("Dev/Svc CPU", systemImage: "cpu")
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(LoftTheme.inkSecondary)
                     Spacer()
@@ -223,35 +223,60 @@ struct PopoverTelemetryGridView: View {
     }
 
     private func cpuStatus(percent: Double?) -> TelemetryBadgeStyle {
-        guard let percent else {
+        switch viewModel.telemetryCPUCoverage {
+        case .unavailable:
             return TelemetryBadgeStyle(
                 label: "Sampling",
                 tint: LoftTheme.inkTertiary,
                 chartColor: LoftTheme.cobaltChart
             )
+        case let .partial(sampled, total):
+            return TelemetryBadgeStyle(
+                label: "Part \(sampled)/\(total)",
+                tint: LoftTheme.amber,
+                chartColor: LoftTheme.amber
+            )
+        case .complete:
+            guard let percent else {
+                return TelemetryBadgeStyle(
+                    label: "Sampling",
+                    tint: LoftTheme.inkTertiary,
+                    chartColor: LoftTheme.cobaltChart
+                )
+            }
+            if percent >= Double(viewModel.config.alerts.cpuWarnPercent) {
+                return TelemetryBadgeStyle(label: "Spike", tint: LoftTheme.coral, chartColor: LoftTheme.coral)
+            }
+            if percent >= 5.0 {
+                return TelemetryBadgeStyle(label: "Active", tint: LoftTheme.cobalt, chartColor: LoftTheme.cobaltChart)
+            }
+            return TelemetryBadgeStyle(label: "Calm", tint: LoftTheme.mint, chartColor: LoftTheme.cobaltChart)
         }
-        if percent >= Double(viewModel.config.alerts.cpuWarnPercent) {
-            return TelemetryBadgeStyle(label: "Spike", tint: LoftTheme.coral, chartColor: LoftTheme.coral)
-        }
-        if percent >= 5.0 {
-            return TelemetryBadgeStyle(label: "Active", tint: LoftTheme.cobalt, chartColor: LoftTheme.cobaltChart)
-        }
-        return TelemetryBadgeStyle(label: "Calm", tint: LoftTheme.mint, chartColor: LoftTheme.cobaltChart)
     }
 }
 
 struct PopoverControlsBarView: View {
     @Bindable var viewModel: LoftViewModel
     let counts: [PopoverFilter: Int]
+    @FocusState private var isSearchFocused: Bool
 
     var body: some View {
         VStack(spacing: 8) {
             HStack(spacing: 8) {
                 searchWell
                 sortMenu
+                focusSearchShortcutButton
             }
             filterPills
         }
+    }
+
+    private var focusSearchShortcutButton: some View {
+        Button { isSearchFocused = true } label: { EmptyView() }
+            .frame(width: 0, height: 0)
+            .opacity(0)
+            .keyboardShortcut("f", modifiers: .command)
+            .accessibilityHidden(true)
     }
 
     private var searchWell: some View {
@@ -263,6 +288,11 @@ struct PopoverControlsBarView: View {
                 .textFieldStyle(.plain)
                 .font(.system(size: 12))
                 .foregroundStyle(LoftTheme.inkPrimary)
+                .focused($isSearchFocused)
+                .onExitCommand {
+                    if !viewModel.searchText.isEmpty { viewModel.searchText = "" }
+                    isSearchFocused = false
+                }
             if !viewModel.searchText.isEmpty {
                 Button { viewModel.searchText = "" } label: {
                     Image(systemName: "xmark.circle.fill")
@@ -270,7 +300,7 @@ struct PopoverControlsBarView: View {
                         .foregroundStyle(LoftTheme.inkTertiary)
                 }
                 .buttonStyle(.plain)
-                .help("Clear Search")
+                .help("Clear Search (Esc)")
                 .accessibilityLabel("Clear Search")
             }
         }
@@ -326,7 +356,7 @@ struct PopoverControlsBarView: View {
                             Text(filter.label)
                             Text("\(count)")
                                 .monospacedDigit()
-                                .opacity(isSelected ? 0.92 : 0.72)
+                                .foregroundStyle(isSelected ? LoftTheme.cobalt : LoftTheme.inkTertiary)
                         }
                         .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
                         .foregroundStyle(isSelected ? LoftTheme.cobalt : LoftTheme.inkSecondary)

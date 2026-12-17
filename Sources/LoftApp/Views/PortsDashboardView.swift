@@ -12,7 +12,7 @@ struct PortsDashboardView: View {
         let display = viewModel.popoverDisplayData()
         VStack(alignment: .leading, spacing: 14) {
             dashboardHeader
-            kpiRow
+            kpiGrid
             if let preview = viewModel.cleanPreviewResult, preview.totalCandidates > 0 {
                 cleanConfirmBanner(candidates: preview.totalCandidates)
             } else if let notice = viewModel.cleanStatusNotice {
@@ -40,7 +40,7 @@ struct PortsDashboardView: View {
                     .font(.system(size: 12, weight: .medium))
             }
             .buttonStyle(.bordered)
-            .disabled(viewModel.isCleaningIdle)
+            .disabled(viewModel.isCleaningIdle || viewModel.cleanPreviewResult != nil)
 
             Button(action: onOpenAddService) {
                 Label("Add Service", systemImage: "plus")
@@ -53,86 +53,131 @@ struct PortsDashboardView: View {
 
     @ViewBuilder
     private var coverageSubtitle: some View {
-        if let cov = viewModel.snapshot?.coverage {
-            if cov.globalProcessListTruncated || cov.truncatedFDCount > 0 {
-                Text("Partial scan: kernel list or descriptor limit truncated some processes.")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(LoftTheme.amber)
-            } else if cov.inaccessiblePIDCount > 0 {
-                Text(
-                    "\(viewModel.totalListeningPortCount) listening ports · "
-                        + "\(cov.inaccessiblePIDCount) system PIDs restricted"
-                )
-                    .font(.system(size: 11.5))
-                    .monospacedDigit()
-                    .foregroundStyle(LoftTheme.inkTertiary)
-            } else {
-                Text("\(viewModel.totalListeningPortCount) listening ports · complete user-space scan")
-                    .font(.system(size: 11.5))
-                    .monospacedDigit()
-                    .foregroundStyle(LoftTheme.inkTertiary)
-            }
-        } else {
+        switch viewModel.telemetryReadiness {
+        case .loading:
             Text("Waiting for initial telemetry snapshot…")
                 .font(.system(size: 11.5))
                 .foregroundStyle(LoftTheme.inkTertiary)
+        case .failed:
+            Text(viewModel.scanError ?? "Initial telemetry scan failed.")
+                .font(.system(size: 11.5))
+                .foregroundStyle(LoftTheme.coral)
+                .lineLimit(1)
+        case .stale, .ready:
+            if let cov = viewModel.snapshot?.coverage {
+                if cov.globalProcessListTruncated || cov.truncatedFDCount > 0 {
+                    Text("Partial scan: kernel list or descriptor limit truncated some processes.")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(LoftTheme.amber)
+                } else if cov.inaccessiblePIDCount > 0 {
+                    Text(
+                        "\(viewModel.totalListeningPortCount) listening ports · "
+                            + "\(cov.inaccessiblePIDCount) system PIDs restricted"
+                    )
+                    .font(.system(size: 11.5))
+                    .monospacedDigit()
+                    .foregroundStyle(LoftTheme.inkTertiary)
+                } else {
+                    Text("\(viewModel.totalListeningPortCount) listening ports · complete user-space scan")
+                        .font(.system(size: 11.5))
+                        .monospacedDigit()
+                        .foregroundStyle(LoftTheme.inkTertiary)
+                }
+            }
         }
     }
 
-    private var kpiRow: some View {
-        HStack(spacing: 12) {
-            PopoverTelemetryGridView(viewModel: viewModel)
-            caddyAndAlertsCard
+    private var kpiGrid: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                PopoverTelemetryGridView(viewModel: viewModel)
+                caddyIngressCard
+                alertsSummaryCard
+            }
+            VStack(spacing: 10) {
+                PopoverTelemetryGridView(viewModel: viewModel)
+                HStack(spacing: 10) {
+                    caddyIngressCard
+                    alertsSummaryCard
+                }
+            }
         }
     }
 
-    private var caddyAndAlertsCard: some View {
+    private var caddyIngressCard: some View {
+        let status = caddyBadgeInfo()
         let caddy = viewModel.snapshot?.caddyStatus ?? CaddyStatus()
-        let online = viewModel.snapshot != nil && caddy.reachable
-        let alertCount = viewModel.allAlerts.count
+        let routeText = (viewModel.telemetryReadiness == .ready || viewModel.telemetryReadiness == .stale)
+            && viewModel.config.caddy.enabled && caddy.reachable
+            ? "\(caddy.routeCount)" : "—"
         return LoftBentoCard(padding: 11) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Label("Ingress & Alerts", systemImage: "network")
+                    Label("Caddy Ingress", systemImage: "network")
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(LoftTheme.inkSecondary)
                     Spacer()
-                    LoftStatusBadge(
-                        text: online ? "Caddy Online" : "Caddy Offline",
-                        tint: online ? LoftTheme.mint : LoftTheme.inkTertiary
-                    )
+                    LoftStatusBadge(text: status.label, tint: status.tint)
                 }
-                HStack(alignment: .firstTextBaseline, spacing: 14) {
-                    Button(action: onOpenCaddy) {
-                        HStack(alignment: .firstTextBaseline, spacing: 4) {
-                            Text(online ? "\(caddy.routeCount)" : "—")
-                                .font(.system(size: 22, weight: .semibold, design: .rounded))
-                                .monospacedDigit()
-                                .foregroundStyle(LoftTheme.inkPrimary)
-                            Text("routes")
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(LoftTheme.inkSecondary)
-                        }
-                    }
-                    .buttonStyle(.plain)
-
+                Button(action: onOpenCaddy) {
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        Text("\(alertCount)")
+                        Text(routeText)
                             .font(.system(size: 22, weight: .semibold, design: .rounded))
                             .monospacedDigit()
-                            .foregroundStyle(alertColor(count: alertCount))
-                        Text("alerts")
+                            .foregroundStyle(LoftTheme.inkPrimary)
+                        Text("routes")
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(LoftTheme.inkSecondary)
                     }
                 }
-                Text(viewModel.allAlerts.first?.message ?? "Port 443 \(caddy.listening443 ? "listening" : "inactive")")
+                .buttonStyle(.plain)
+                Text("Port 443 \(caddy.listening443 ? "listening" : "inactive")")
                     .font(.system(size: 10.5))
                     .foregroundStyle(LoftTheme.inkTertiary)
                     .lineLimit(1)
             }
         }
-        .frame(maxWidth: 270)
+    }
+
+    private var alertsSummaryCard: some View {
+        let count = viewModel.allAlerts.count
+        let tint = count == 0 ? LoftTheme.mint : (viewModel.hasCriticalAlert ? LoftTheme.coral : LoftTheme.amber)
+        let badgeLabel = count == 0 ? "Clear" : (viewModel.hasCriticalAlert ? "Critical" : "Warning")
+        return LoftBentoCard(padding: 11) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Label("Active Alerts", systemImage: "exclamationmark.triangle")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(LoftTheme.inkSecondary)
+                    Spacer()
+                    LoftStatusBadge(text: badgeLabel, tint: tint)
+                }
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text(viewModel.snapshot == nil ? "—" : "\(count)")
+                        .font(.system(size: 22, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(count == 0 ? LoftTheme.inkPrimary : tint)
+                    Text("active")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(LoftTheme.inkSecondary)
+                }
+                Text(viewModel.allAlerts.first?.message ?? "No threshold or conflict alerts")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(LoftTheme.inkTertiary)
+                    .lineLimit(1)
+            }
+        }
+    }
+
+    private func caddyBadgeInfo() -> (label: String, tint: Color) {
+        if !viewModel.config.caddy.enabled { return ("Disabled", LoftTheme.inkTertiary) }
+        switch viewModel.telemetryReadiness {
+        case .loading: return ("Checking…", LoftTheme.cobalt)
+        case .failed: return ("Failed", LoftTheme.coral)
+        case .stale, .ready:
+            let reachable = viewModel.snapshot?.caddyStatus.reachable == true
+            return reachable ? ("Online", LoftTheme.mint) : ("Offline", LoftTheme.inkTertiary)
+        }
     }
 
     private func groupsTableCard(items: [ServiceGroup]) -> some View {
@@ -157,12 +202,15 @@ struct PortsDashboardView: View {
 
                 Divider().overlay(LoftTheme.dividerColor)
 
-                if items.isEmpty {
-                    Text(viewModel.snapshot == nil ? "Scanning…" : "No matching processes.")
+                if viewModel.telemetryReadiness == .loading {
+                    loadingTableState
+                } else if viewModel.telemetryReadiness == .failed {
+                    failedTableState
+                } else if items.isEmpty {
+                    Text("No matching processes.")
                         .font(.system(size: 12.5))
                         .foregroundStyle(LoftTheme.inkTertiary)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .padding(32)
                 } else {
                     ScrollView {
                         LazyVStack(spacing: 2) {
@@ -181,6 +229,33 @@ struct PortsDashboardView: View {
             }
         }
         .frame(maxHeight: .infinity)
+    }
+
+    private var loadingTableState: some View {
+        VStack(spacing: 8) {
+            ProgressView().controlSize(.small)
+            Text("Scanning ports & process trees…")
+                .font(.system(size: 12))
+                .foregroundStyle(LoftTheme.inkTertiary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var failedTableState: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(.system(size: 22))
+                .foregroundStyle(LoftTheme.coral)
+            Text(viewModel.scanError ?? "Telemetry scan failed.")
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(LoftTheme.inkPrimary)
+            Button("Retry Scan") {
+                Task { await viewModel.refreshNow(forceLaunchd: true, forceCaddy: true) }
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(LoftTheme.cobalt)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func cleanConfirmBanner(candidates: Int) -> some View {
@@ -209,10 +284,5 @@ struct PortsDashboardView: View {
         }
         .padding(10)
         .background(LoftTheme.mint.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-    }
-
-    private func alertColor(count: Int) -> Color {
-        if count == 0 { return LoftTheme.inkPrimary }
-        return viewModel.hasCriticalAlert ? LoftTheme.coral : LoftTheme.amber
     }
 }

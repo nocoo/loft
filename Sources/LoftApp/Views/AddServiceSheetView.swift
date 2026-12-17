@@ -44,7 +44,7 @@ struct AddServiceSheetView: View {
                 }
             }
 
-            if let err = localError ?? viewModel.actionError {
+            if let err = localError {
                 Text(err)
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(LoftTheme.coral)
@@ -52,15 +52,19 @@ struct AddServiceSheetView: View {
 
             HStack {
                 Button("Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(isSaving)
                 Spacer()
                 Button(isSaving ? "Saving…" : "Register Service") { submit() }
                     .buttonStyle(.borderedProminent)
                     .tint(LoftTheme.cobalt)
+                    .keyboardShortcut(.defaultAction)
                     .disabled(isSaving)
             }
         }
         .padding(18)
         .frame(width: 440)
+        .onAppear { localError = nil }
     }
 
     private func labeledField(_ label: String, placeholder: String, text: Binding<String>) -> some View {
@@ -85,9 +89,13 @@ struct AddServiceSheetView: View {
             localError = "Working directory and command are required."
             return
         }
-        let ports = portsText.split(separator: ",")
-            .compactMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
-            .filter { (1...65535).contains($0) }
+        let ports: [Int]
+        switch ServiceFormValidator.parsePorts(portsText) {
+        case let .success(parsed): ports = parsed
+        case let .failure(err):
+            localError = err.message
+            return
+        }
         localError = nil
         isSaving = true
         let svc = ServiceDefinition(
@@ -99,11 +107,14 @@ struct AddServiceSheetView: View {
             expectedPorts: ports
         )
         Task {
-            let ok = await viewModel.createService(svc)
+            let result = await viewModel.submitService(svc)
             isSaving = false
-            if ok {
+            switch result {
+            case .success:
                 selectedServiceID = svc.id
                 dismiss()
+            case let .failure(err):
+                localError = err.message
             }
         }
     }

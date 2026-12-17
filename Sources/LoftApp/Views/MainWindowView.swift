@@ -26,6 +26,15 @@ enum MainWindowTab: String, Hashable, CaseIterable, Identifiable {
         case .settings: return "gearshape"
         }
     }
+
+    var shortcutKey: KeyEquivalent {
+        switch self {
+        case .allPorts: return "1"
+        case .services: return "2"
+        case .caddy: return "3"
+        case .settings: return "4"
+        }
+    }
 }
 
 @MainActor
@@ -48,7 +57,31 @@ struct MainWindowView: View {
         } detail: {
             detailContainer
         }
+        .background(keyboardShortcutsLayer)
         .frame(minWidth: 840, minHeight: 540)
+    }
+
+    private var keyboardShortcutsLayer: some View {
+        Group {
+            ForEach(MainWindowTab.allCases) { tab in
+                Button { router.selectedTab = tab } label: { EmptyView() }
+                    .keyboardShortcut(tab.shortcutKey, modifiers: .command)
+            }
+            Button { router.selectedTab = .settings } label: { EmptyView() }
+                .keyboardShortcut(",", modifiers: .command)
+            Button { Task { await viewModel.refreshNow(forceLaunchd: true, forceCaddy: true) } } label: {
+                EmptyView()
+            }
+            .keyboardShortcut("r", modifiers: .command)
+            Button {
+                router.selectedTab = .services
+                router.showAddServiceSheet = true
+            } label: { EmptyView() }
+                .keyboardShortcut("n", modifiers: .command)
+        }
+        .frame(width: 0, height: 0)
+        .opacity(0)
+        .accessibilityHidden(true)
     }
 
     private var sidebarContent: some View {
@@ -135,10 +168,10 @@ struct MainWindowView: View {
                         .font(.system(size: 11, weight: .medium))
                         .monospacedDigit()
                         .foregroundStyle(LoftTheme.inkSecondary)
-                    Text(viewModel.snapshot == nil ? "Initial scan…" : "Gen #\(viewModel.latestGeneration)")
+                    Text(readinessFooterLabel)
                         .font(.system(size: 10))
                         .monospacedDigit()
-                        .foregroundStyle(LoftTheme.inkTertiary)
+                        .foregroundStyle(readinessFooterColor)
                 }
                 Spacer()
                 LoftGhostIconButton(systemImage: "arrow.clockwise", help: "Refresh Now (⌘R)") {
@@ -154,7 +187,10 @@ struct MainWindowView: View {
             LoftTheme.canvasTint.opacity(0.55)
             VStack(spacing: 0) {
                 if let actionErr = viewModel.actionError {
-                    globalErrorBanner(actionErr)
+                    globalErrorBanner(actionErr, dismissable: true)
+                }
+                if let scanErr = viewModel.scanError, viewModel.telemetryReadiness == .stale {
+                    staleBanner(scanErr)
                 }
                 activeDetailView
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -194,7 +230,7 @@ struct MainWindowView: View {
         }
     }
 
-    private func globalErrorBanner(_ message: String) -> some View {
+    private func globalErrorBanner(_ message: String, dismissable: Bool) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "xmark.octagon.fill")
                 .foregroundStyle(LoftTheme.coral)
@@ -203,13 +239,59 @@ struct MainWindowView: View {
                 .foregroundStyle(LoftTheme.inkPrimary)
                 .lineLimit(2)
             Spacer()
-            Button("Dismiss") { viewModel.dismissActionError() }
-                .buttonStyle(.borderless)
-                .font(.system(size: 11.5, weight: .semibold))
+            if dismissable {
+                Button("Dismiss") { viewModel.dismissActionError() }
+                    .buttonStyle(.borderless)
+                    .font(.system(size: 11.5, weight: .semibold))
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .background(LoftTheme.coral.opacity(0.14))
+    }
+
+    private func staleBanner(_ message: String) -> some View {
+        let timeStr = viewModel.lastSuccessfulScanAt.map {
+            DateFormatter.localizedString(from: $0, dateStyle: .none, timeStyle: .medium)
+        } ?? "unknown"
+        return HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(LoftTheme.amber)
+            Text("Scan stale (last updated \(timeStr)): \(message)")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(LoftTheme.inkPrimary)
+                .lineLimit(1)
+            Spacer()
+            Button("Retry") {
+                Task { await viewModel.refreshNow(forceLaunchd: true, forceCaddy: true) }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .background(LoftTheme.amber.opacity(0.14))
+    }
+
+    private var readinessFooterLabel: String {
+        switch viewModel.telemetryReadiness {
+        case .loading: return "Initial scan…"
+        case .failed: return "Scan failed"
+        case .stale:
+            let timeStr = viewModel.lastSuccessfulScanAt.map {
+                DateFormatter.localizedString(from: $0, dateStyle: .none, timeStyle: .short)
+            } ?? "?"
+            return "Stale · \(timeStr)"
+        case .ready: return "Gen #\(viewModel.latestGeneration)"
+        }
+    }
+
+    private var readinessFooterColor: Color {
+        switch viewModel.telemetryReadiness {
+        case .failed: return LoftTheme.coral
+        case .stale: return LoftTheme.amber
+        case .loading, .ready: return LoftTheme.inkTertiary
+        }
     }
 
     private func badgeText(for tab: MainWindowTab) -> String? {
@@ -217,7 +299,9 @@ struct MainWindowView: View {
         case .allPorts: return viewModel.snapshot.map { "\($0.groups.count)" }
         case .services: return "\(viewModel.managedTotalCount)"
         case .caddy:
-            guard let status = viewModel.snapshot?.caddyStatus, status.reachable else { return nil }
+            guard let status = viewModel.snapshot?.caddyStatus,
+                  viewModel.config.caddy.enabled,
+                  status.reachable else { return nil }
             return "\(status.routeCount)"
         case .settings: return nil
         }

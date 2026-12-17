@@ -10,9 +10,9 @@ struct ServicesInspectorView: View {
     var body: some View {
         HSplitView {
             serviceSidebar
-                .frame(minWidth: 230, idealWidth: 250, maxWidth: 280)
+                .frame(minWidth: 220, idealWidth: 245, maxWidth: 270)
             detailPane
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
         }
         .sheet(isPresented: $showAddSheet) {
             AddServiceSheetView(viewModel: viewModel, selectedServiceID: $selectedServiceID)
@@ -72,9 +72,13 @@ struct ServicesInspectorView: View {
 
     private func serviceSidebarRow(_ svc: ServiceDefinition) -> some View {
         let isSelected = selectedServiceID == svc.id
-        let state = serviceState(for: svc.id)
-        let dotColor = stateColor(state)
-        let iconDesc: LogoDescriptor = group(for: svc.id)?.logo ?? .runtimeBadge(.generic)
+        let matched = group(for: svc.id)
+        let status = ServiceStatusPresentation.resolve(
+            state: matched?.serviceState,
+            hasSnapshot: viewModel.snapshot != nil
+        )
+        let modeName = svc.mode == .launchd ? "LaunchAgent" : "Loft"
+        let iconDesc: LogoDescriptor = matched?.logo ?? .runtimeBadge(.generic)
         return Button {
             selectedServiceID = svc.id
         } label: {
@@ -91,7 +95,10 @@ struct ServicesInspectorView: View {
                         .lineLimit(1)
                 }
                 Spacer()
-                Circle().fill(dotColor).frame(width: 7, height: 7)
+                Circle()
+                    .fill(status.tint)
+                    .frame(width: 7, height: 7)
+                    .accessibilityHidden(true)
                 LoftStatusBadge(
                     text: svc.mode == .launchd ? "Launchd" : "Loft",
                     tint: svc.mode == .launchd ? LoftTheme.indigo : LoftTheme.cobalt
@@ -106,6 +113,9 @@ struct ServicesInspectorView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(svc.name), \(modeName)")
+        .accessibilityValue(status.label)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
@@ -145,19 +155,6 @@ struct ServicesInspectorView: View {
     private func group(for serviceID: String) -> ServiceGroup? {
         viewModel.snapshot?.groups.first { $0.serviceDefinition?.id == serviceID }
     }
-
-    private func serviceState(for serviceID: String) -> ServiceRuntimeState? {
-        group(for: serviceID)?.serviceState
-    }
-
-    private func stateColor(_ state: ServiceRuntimeState?) -> Color {
-        switch state {
-        case .runningManaged: return LoftTheme.mint
-        case .runningExternal: return LoftTheme.cobalt
-        case .portConflict, .ambiguous: return LoftTheme.amber
-        case .stopped, .none: return LoftTheme.inkTertiary
-        }
-    }
 }
 
 private struct ServiceInspectorDetailView: View {
@@ -168,8 +165,12 @@ private struct ServiceInspectorDetailView: View {
     @State private var showRemoveConfirm = false
 
     var body: some View {
+        let status = ServiceStatusPresentation.resolve(
+            state: matchedGroup?.serviceState,
+            hasSnapshot: viewModel.snapshot != nil
+        )
         VStack(alignment: .leading, spacing: 14) {
-            heroHeader
+            heroHeader(status: status)
             configCard
             ServiceLogConsoleView(service: service)
         }
@@ -179,77 +180,119 @@ private struct ServiceInspectorDetailView: View {
             isPresented: $showRemoveConfirm,
             titleVisibility: .visible
         ) {
-            Button("Remove Service", role: .destructive) {
+            Button("Stop & Remove", role: .destructive) {
                 Task { await viewModel.removeService(id: service.id, unload: true, deletePlist: false) }
             }
-            if service.mode == .launchd {
-                Button("Remove & Delete LaunchAgent Plist", role: .destructive) {
+            if service.mode == .launchd, service.launchd.ownedByLoft, service.launchd.plistPath != nil {
+                Button("Stop, Remove & Delete Plist", role: .destructive) {
                     Task { await viewModel.removeService(id: service.id, unload: true, deletePlist: true) }
                 }
             }
+            Button("Remove Registration Only", role: .destructive) {
+                Task { await viewModel.removeService(id: service.id, unload: false, deletePlist: false) }
+            }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Unloads running process if active and removes '\(service.id)' from Loft.")
+            let msg = "Stop & Remove halts active processes before removing '\(service.id)'; "
+                + "registration stays intact if stopping fails."
+            Text(msg)
         }
     }
 
-    private var heroHeader: some View {
-        let isRunning = matchedGroup != nil && matchedGroup?.serviceState != .stopped
-        return HStack(spacing: 12) {
-            LoftGroupIconView(descriptor: matchedGroup?.logo ?? .runtimeBadge(.generic), size: 36)
+    private func heroHeader(status: ServiceStatusPresentation) -> some View {
+        HStack(spacing: 10) {
+            LoftGroupIconView(descriptor: matchedGroup?.logo ?? .runtimeBadge(.generic), size: 34)
             VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     Text(service.name)
-                        .font(.system(size: 18, weight: .bold))
+                        .font(.system(size: 17, weight: .bold))
                         .foregroundStyle(LoftTheme.inkPrimary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                     LoftStatusBadge(
-                        text: service.mode == .launchd ? "LaunchAgent" : "Loft Mode A",
+                        text: service.mode == .launchd ? "LaunchAgent" : "Mode A",
                         tint: service.mode == .launchd ? LoftTheme.indigo : LoftTheme.cobalt
                     )
-                    LoftStatusBadge(
-                        text: stateLabel,
-                        tint: isRunning ? LoftTheme.mint : LoftTheme.inkTertiary
-                    )
+                    LoftStatusBadge(text: status.label, tint: status.tint)
                 }
                 Text("ID: \(service.id)")
-                    .font(.system(size: 11.5, design: .monospaced))
+                    .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(LoftTheme.inkTertiary)
             }
-            Spacer()
-            actionButtons(isRunning: isRunning)
+            Spacer(minLength: 8)
+            responsiveActionBar(status: status)
+        }
+    }
+
+    private func responsiveActionBar(status: ServiceStatusPresentation) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 6) {
+                primaryActionButton(status: status)
+                Button("Restart") { Task { await viewModel.restartService(id: service.id) } }
+                    .buttonStyle(.bordered)
+                modeSwitchButton
+                removeButton
+            }
+            HStack(spacing: 6) {
+                primaryActionButton(status: status)
+                Menu {
+                    Button("Restart") { Task { await viewModel.restartService(id: service.id) } }
+                    if service.mode == .loft {
+                        Button("Promote to LaunchAgent") { Task { await viewModel.promoteService(id: service.id) } }
+                    } else {
+                        Button("Demote to Loft") { Task { await viewModel.demoteService(id: service.id) } }
+                    }
+                    Divider()
+                    Button("Remove Service…", role: .destructive) { showRemoveConfirm = true }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.system(size: 14))
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .accessibilityLabel("More actions for \(service.name)")
+            }
         }
     }
 
     @ViewBuilder
-    private func actionButtons(isRunning: Bool) -> some View {
-        HStack(spacing: 6) {
-            if isRunning, let group = matchedGroup {
-                Button("Stop") { Task { await viewModel.stopGroup(group) } }
-                    .buttonStyle(.bordered)
-                    .tint(LoftTheme.coral)
-            } else {
-                Button("Start") { Task { await viewModel.startService(id: service.id) } }
-                    .buttonStyle(.borderedProminent)
-                    .tint(LoftTheme.cobalt)
-            }
-            Button("Restart") { Task { await viewModel.restartService(id: service.id) } }
+    private func primaryActionButton(status: ServiceStatusPresentation) -> some View {
+        if status.canStop, let group = matchedGroup {
+            Button("Stop") { Task { await viewModel.stopGroup(group) } }
                 .buttonStyle(.bordered)
-            if service.mode == .loft {
-                Button("Promote") { Task { await viewModel.promoteService(id: service.id) } }
-                    .buttonStyle(.bordered)
-                    .help("Promote to LaunchAgent (Mode B)")
-            } else {
-                Button("Demote") { Task { await viewModel.demoteService(id: service.id) } }
-                    .buttonStyle(.bordered)
-                    .help("Demote to Loft Managed (Mode A)")
-            }
-            Button(role: .destructive) { showRemoveConfirm = true } label: {
-                Image(systemName: "trash")
-            }
-            .buttonStyle(.bordered)
-            .help("Remove Service")
-            .accessibilityLabel("Remove \(service.name)")
+                .tint(LoftTheme.coral)
+        } else if status.needsAttention {
+            Button("Takeover") { Task { await viewModel.restartService(id: service.id, takeover: true) } }
+                .buttonStyle(.borderedProminent)
+                .tint(LoftTheme.amber)
+        } else {
+            Button("Start") { Task { await viewModel.startService(id: service.id) } }
+                .buttonStyle(.borderedProminent)
+                .tint(LoftTheme.cobalt)
+                .disabled(!status.canStart)
         }
+    }
+
+    @ViewBuilder
+    private var modeSwitchButton: some View {
+        if service.mode == .loft {
+            Button("Promote") { Task { await viewModel.promoteService(id: service.id) } }
+                .buttonStyle(.bordered)
+                .help("Promote to LaunchAgent (Mode B)")
+        } else {
+            Button("Demote") { Task { await viewModel.demoteService(id: service.id) } }
+                .buttonStyle(.bordered)
+                .help("Demote to Loft Managed (Mode A)")
+        }
+    }
+
+    private var removeButton: some View {
+        Button(role: .destructive) { showRemoveConfirm = true } label: {
+            Image(systemName: "trash")
+        }
+        .buttonStyle(.bordered)
+        .help("Remove Service")
+        .accessibilityLabel("Remove \(service.name)")
     }
 
     private var configCard: some View {
@@ -259,7 +302,7 @@ private struct ServiceInspectorDetailView: View {
                     Text("CWD")
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(LoftTheme.inkTertiary)
-                        .frame(width: 68, alignment: .leading)
+                        .frame(width: 64, alignment: .leading)
                     Text(service.cwd)
                         .font(.system(size: 11.5, design: .monospaced))
                         .foregroundStyle(LoftTheme.inkPrimary)
@@ -276,7 +319,7 @@ private struct ServiceInspectorDetailView: View {
                     Text("Command")
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(LoftTheme.inkTertiary)
-                        .frame(width: 68, alignment: .leading)
+                        .frame(width: 64, alignment: .leading)
                     Text(CommandTokenizer.format(service.command))
                         .font(.system(size: 11.5, design: .monospaced))
                         .foregroundStyle(LoftTheme.inkPrimary)
@@ -290,124 +333,48 @@ private struct ServiceInspectorDetailView: View {
                     .buttonStyle(.borderless)
                     .font(.system(size: 11))
                 }
-                HStack(spacing: 8) {
-                    Text("Details")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(LoftTheme.inkTertiary)
-                        .frame(width: 68, alignment: .leading)
-                    ForEach(service.expectedPorts, id: \.self) { port in
-                        Text(":\(port)")
-                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(LoftTheme.wellSurface, in: Capsule())
-                    }
-                    if service.autoStartWithLoft {
-                        LoftStatusBadge(text: "Auto-start", tint: LoftTheme.mint)
-                    }
-                    if service.mode == .launchd, !service.launchd.label.isEmpty {
-                        Text(service.launchd.label)
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(LoftTheme.inkSecondary)
-                    }
-                    Spacer()
-                }
+                detailsRow
             }
         }
     }
 
-    private var stateLabel: String {
-        switch matchedGroup?.serviceState {
-        case .runningManaged: return "Running"
-        case .runningExternal: return "External"
-        case .portConflict: return "Port Conflict"
-        case .ambiguous: return "Ambiguous"
-        case .stopped, .none: return "Stopped"
-        }
-    }
-}
-
-private struct ServiceLogConsoleView: View {
-    let service: ServiceDefinition
-    @State private var logFilter = ""
-    @State private var logLines: [String] = []
-
-    var body: some View {
-        LoftBentoCard(padding: 10) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    Text("Log Tail")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(LoftTheme.inkPrimary)
-                    LoftMetaPill(text: "\(filteredLogs.count) lines")
-                    Spacer()
-                    TextField("Filter logs…", text: $logFilter)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 200)
-                    Button("Copy All") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(filteredLogs.joined(separator: "\n"), forType: .string)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(filteredLogs.isEmpty)
-                    Button("Reload") { reloadLogs() }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+    private var detailsRow: some View {
+        HStack(spacing: 8) {
+            Text("Details")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(LoftTheme.inkTertiary)
+                .frame(width: 64, alignment: .leading)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    ForEach(service.expectedPorts, id: \.self) { portPill($0) }
                 }
-
-                Group {
-                    if filteredLogs.isEmpty {
-                        Text(logLines.isEmpty ? "No log output captured yet." : "No lines match filter.")
-                            .font(.system(size: 11.5, design: .monospaced))
-                            .foregroundStyle(Color(white: 0.65))
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else {
-                        ScrollView {
-                            LazyVStack(alignment: .leading, spacing: 2) {
-                                ForEach(Array(filteredLogs.enumerated()), id: \.offset) { _, line in
-                                    Text(line)
-                                        .font(.system(size: 11, design: .monospaced))
-                                        .foregroundStyle(lineColor(line))
-                                        .textSelection(.enabled)
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(10)
-                        }
+                HStack(spacing: 6) {
+                    ForEach(service.expectedPorts.prefix(2), id: \.self) { portPill($0) }
+                    if service.expectedPorts.count > 2 {
+                        LoftMetaPill(text: "+\(service.expectedPorts.count - 2) ports")
+                            .help(service.expectedPorts.map { ":\($0)" }.joined(separator: ", "))
                     }
                 }
-                .background(LoftTheme.consoleSurface, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .frame(maxHeight: .infinity)
             }
+            if service.autoStartWithLoft {
+                LoftStatusBadge(text: "Auto-start", tint: LoftTheme.mint)
+            }
+            if service.mode == .launchd, !service.launchd.label.isEmpty {
+                Text(service.launchd.label)
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(LoftTheme.inkSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Spacer()
         }
-        .onAppear { reloadLogs() }
-        .onChange(of: service.id) { _, _ in reloadLogs() }
-        .onChange(of: service.mode) { _, _ in reloadLogs() }
     }
 
-    private var filteredLogs: [String] {
-        let query = logFilter.trimmingCharacters(in: .whitespaces).lowercased()
-        if query.isEmpty { return logLines }
-        return logLines.filter { $0.lowercased().contains(query) }
-    }
-
-    private func lineColor(_ line: String) -> Color {
-        let lower = line.lowercased()
-        if lower.contains("error") || lower.contains("fatal") || lower.contains("panic") {
-            return Color(red: 0.99, green: 0.55, blue: 0.60)
-        }
-        if lower.contains("warn") {
-            return Color(red: 0.98, green: 0.80, blue: 0.35)
-        }
-        return Color(white: 0.88)
-    }
-
-    private func reloadLogs() {
-        guard let paths = try? ConfigPaths.resolve() else { return }
-        let logURL = service.mode == .launchd
-            ? paths.launchdLogURL(for: service.id)
-            : paths.modeALogURL(for: service.id)
-        logLines = (try? ManagedProcessRunner.readLogTail(logURL: logURL, maxLines: 500).lines) ?? []
+    private func portPill(_ port: Int) -> some View {
+        Text(":\(port)")
+            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(LoftTheme.wellSurface, in: Capsule())
     }
 }

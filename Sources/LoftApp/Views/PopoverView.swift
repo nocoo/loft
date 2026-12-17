@@ -14,23 +14,40 @@ struct PopoverView: View {
             VisualEffectSurface(material: .popover, blendingMode: .behindWindow)
             LoftTheme.canvasTint
             VStack(spacing: 10) {
-                PopoverHeroHeaderView(
-                    viewModel: viewModel,
-                    onOpenAddService: onOpenAddService
-                ) { onOpenMainWindow(.allPorts) }
+                PopoverHeroHeaderView(viewModel: viewModel, onOpenAddService: onOpenAddService) {
+                    onOpenMainWindow(.allPorts)
+                }
                 PopoverTelemetryGridView(viewModel: viewModel)
-                statusBannerStack
+                alertBannerStack
+                cleanActionBannerStack
                 PopoverControlsBarView(viewModel: viewModel, counts: display.counts)
                 processTableCard(items: display.groups)
                 footerDock
             }
             .padding(14)
+            keyboardShortcutsLayer
         }
         .frame(width: 420, height: 640)
     }
 
+    private var keyboardShortcutsLayer: some View {
+        Group {
+            Button { Task { await viewModel.refreshNow(forceLaunchd: true, forceCaddy: true) } } label: {
+                EmptyView()
+            }
+            .keyboardShortcut("r", modifiers: .command)
+            Button { onOpenAddService() } label: { EmptyView() }
+                .keyboardShortcut("n", modifiers: .command)
+            Button { onOpenMainWindow(.settings) } label: { EmptyView() }
+                .keyboardShortcut(",", modifiers: .command)
+        }
+        .frame(width: 0, height: 0)
+        .opacity(0)
+        .accessibilityHidden(true)
+    }
+
     @ViewBuilder
-    private var statusBannerStack: some View {
+    private var alertBannerStack: some View {
         if let actionErr = viewModel.actionError {
             bannerRow(text: actionErr, tint: LoftTheme.coral, icon: "xmark.octagon.fill", dismissable: true)
         } else if let scanErr = viewModel.scanError {
@@ -43,7 +60,12 @@ struct PopoverView: View {
                 icon: "exclamationmark.triangle.fill",
                 dismissable: false
             )
-        } else if let preview = viewModel.cleanPreviewResult, preview.totalCandidates > 0 {
+        }
+    }
+
+    @ViewBuilder
+    private var cleanActionBannerStack: some View {
+        if let preview = viewModel.cleanPreviewResult, preview.totalCandidates > 0 {
             cleanConfirmBanner(candidates: preview.totalCandidates)
         } else if let notice = viewModel.cleanStatusNotice {
             bannerRow(
@@ -223,16 +245,15 @@ struct PopoverView: View {
     }
 
     private var footerDock: some View {
-        let caddy = viewModel.snapshot?.caddyStatus ?? CaddyStatus()
-        let caddyOnline = viewModel.snapshot != nil && caddy.reachable
+        let caddyInfo = footerCaddyStatus()
         return LoftBentoCard(padding: 9, cornerRadius: 12) {
             HStack(spacing: 8) {
                 Button { onOpenMainWindow(.caddy) } label: {
                     HStack(spacing: 6) {
                         Circle()
-                            .fill(caddyOnline ? LoftTheme.mint : LoftTheme.inkTertiary)
+                            .fill(caddyInfo.tint)
                             .frame(width: 7, height: 7)
-                        Text(caddyOnline ? "Caddy · \(caddy.routeCount) routes" : "Caddy offline")
+                        Text(caddyInfo.label)
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(LoftTheme.inkSecondary)
                             .monospacedDigit()
@@ -250,13 +271,30 @@ struct PopoverView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .disabled(viewModel.isCleaningIdle)
+                .disabled(viewModel.isCleaningIdle || viewModel.cleanPreviewResult != nil)
                 .help("Preview and stop agent trees idle over 4 hours")
 
-                LoftGhostIconButton(systemImage: "gearshape", help: "Settings") {
+                LoftGhostIconButton(systemImage: "gearshape", help: "Settings (⌘,)") {
                     onOpenMainWindow(.settings)
                 }
             }
+        }
+    }
+
+    private func footerCaddyStatus() -> (label: String, tint: Color) {
+        let caddy = viewModel.snapshot?.caddyStatus ?? CaddyStatus()
+        if !viewModel.config.caddy.enabled {
+            return ("Caddy off", LoftTheme.inkTertiary)
+        }
+        switch viewModel.telemetryReadiness {
+        case .loading: return ("Caddy …", LoftTheme.cobalt)
+        case .failed: return ("Scan failed", LoftTheme.coral)
+        case .stale:
+            return (caddy.reachable ? "Caddy · \(caddy.routeCount) (stale)" : "Caddy stale", LoftTheme.amber)
+        case .ready:
+            return caddy.reachable
+                ? ("Caddy · \(caddy.routeCount) routes", LoftTheme.mint)
+                : ("Caddy offline", LoftTheme.inkTertiary)
         }
     }
 }

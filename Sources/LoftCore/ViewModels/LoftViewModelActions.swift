@@ -1,5 +1,51 @@
 import Foundation
 
+public enum ServiceFormValidator {
+    public static func parsePorts(_ text: String) -> Result<[Int], LoftError> {
+        let rawTokens = text
+            .split(separator: ",", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if rawTokens.count == 1 && rawTokens[0].isEmpty {
+            return .success([])
+        }
+        var seen = Set<Int>()
+        var ports: [Int] = []
+        for token in rawTokens {
+            guard !token.isEmpty else {
+                return .failure(LoftError(code: .invalidArgs, message: "Remove empty commas in expected ports."))
+            }
+            guard let port = Int(token), (1...65535).contains(port) else {
+                return .failure(
+                    LoftError(code: .invalidArgs, message: "Invalid port '\(token)'. Use integers 1–65535.")
+                )
+            }
+            if seen.insert(port).inserted {
+                ports.append(port)
+            }
+        }
+        return .success(ports)
+    }
+}
+
+public struct CleanPreviewState: Sendable, Equatable {
+    public let result: CleanResultData
+    public let allowedTargets: Set<CleanTargetIdentity>
+    public let createdAt: Date
+    public let expiresAt: Date
+
+    public init(
+        result: CleanResultData,
+        allowedTargets: Set<CleanTargetIdentity> = [],
+        createdAt: Date,
+        expiresAt: Date
+    ) {
+        self.result = result
+        self.allowedTargets = allowedTargets
+        self.createdAt = createdAt
+        self.expiresAt = expiresAt
+    }
+}
+
 public struct SaveServiceDraft: Sendable, Equatable {
     public var id: String
     public var name: String
@@ -75,6 +121,7 @@ extension LoftViewModel {
     }
 
     public func stopGroup(_ group: ServiceGroup, singlePid: Int32? = nil) async {
+        guard !stoppingTargets.contains(group.projectKey) else { return }
         setStopping(group.projectKey, active: true)
         defer { setStopping(group.projectKey, active: false) }
         do {
@@ -173,21 +220,40 @@ extension LoftViewModel {
         setForceToken(nil, forKey: groupKey)
     }
 
-    @discardableResult
-    public func createService(_ service: ServiceDefinition) async -> Bool {
-        do {
-            try context.serviceStore.create(service)
-            actionError = nil
-            await refreshNow(forceLaunchd: true)
-            return true
-        } catch {
-            actionError = error.localizedDescription
-            return false
+    public func submitService(_ service: ServiceDefinition) async -> Result<Void, LoftError> {
+        var base = service
+        base.mode = .loft
+        let defaultGeneric = "com.loft.service.\(service.id)"
+        let resolvedLabel = (service.launchd.label.isEmpty || service.launchd.label == defaultGeneric)
+            ? "\(config.ownership.defaultLaunchdPrefix)\(service.id)"
+            : service.launchd.label
+        base.launchd.label = resolvedLabel
+        if service.mode == .launchd {
+            base.launchd.keepAlive = false
+            base.launchd.runAtLoad = false
         }
+        do {
+            try context.serviceStore.create(base)
+        } catch let err as LoftError {
+            return .failure(err)
+        } catch {
+            return .failure(LoftError(code: .runtimeError, message: error.localizedDescription))
+        }
+        if service.mode == .launchd {
+            let res = await CLIApplication.execute(
+                arguments: ["promote", service.id, "--label", resolvedLabel, "--no-start", "--json"]
+            ) { _ in self.context }
+            if res.exitCode != 0 {
+                try? context.serviceStore.remove(id: service.id)
+                services = (try? context.serviceStore.load().services) ?? services
+                return .failure(LoftError(code: .runtimeError, message: Self.extractCLIErrorMessage(from: res)))
+            }
+        }
+        await refreshNow(forceLaunchd: true)
+        return .success(())
     }
 
-    @discardableResult
-    public func saveTreeAsService(draft: SaveServiceDraft) async -> Bool {
+    public func submitSaveDraft(_ draft: SaveServiceDraft) async -> Result<Void, LoftError> {
         let svc = ServiceDefinition(
             id: draft.id.trimmingCharacters(in: .whitespacesAndNewlines),
             name: draft.name.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -196,7 +262,31 @@ extension LoftViewModel {
             command: draft.command,
             expectedPorts: draft.expectedPorts.sorted()
         )
-        return await createService(svc)
+        return await submitService(svc)
+    }
+
+    @discardableResult
+    public func createService(_ service: ServiceDefinition) async -> Bool {
+        switch await submitService(service) {
+        case .success:
+            actionError = nil
+            return true
+        case let .failure(err):
+            actionError = err.message
+            return false
+        }
+    }
+
+    @discardableResult
+    public func saveTreeAsService(draft: SaveServiceDraft) async -> Bool {
+        switch await submitSaveDraft(draft) {
+        case .success:
+            actionError = nil
+            return true
+        case let .failure(err):
+            actionError = err.message
+            return false
+        }
     }
 
     @discardableResult
@@ -269,31 +359,35 @@ extension LoftViewModel {
 
     public func previewCleanIdleAgents() async {
         guard !isCleaningIdle else { return }
-        isCleaningIdle = true
-        defer { isCleaningIdle = false }
-        let res = await CLIApplication.execute(
-            arguments: ["clean", "--agent-idle", "4h", "--dry-run", "--json"]
-        ) { _ in self.context }
-        if res.exitCode != 0 {
-            cleanPreviewResult = nil
-            actionError = Self.extractCLIErrorMessage(from: res)
+        if let existing = cleanPreviewState, context.clock.nowDate() <= existing.expiresAt {
             return
         }
-        if let env = try? CLIJSON.makeDecoder().decode(
-            CleanEnvelopePayload.self,
-            from: Data(res.stdout.utf8)
-        ),
-           let data = env.data {
-            cleanPreviewResult = data
+        isCleaningIdle = true
+        defer { isCleaningIdle = false }
+        do {
+            let preview = try await CLIApplication.previewCleanDirect(thresholdSec: 4 * 3600, context: context)
             actionError = nil
-            if data.totalCandidates == 0 {
+            if preview.result.totalCandidates == 0 {
+                cleanPreviewState = nil
                 cleanStatusNotice = "No idle agent trees older than 4h."
+            } else {
+                let now = context.clock.nowDate()
+                cleanStatusNotice = nil
+                cleanPreviewState = CleanPreviewState(
+                    result: preview.result,
+                    allowedTargets: preview.targets,
+                    createdAt: now,
+                    expiresAt: now.addingTimeInterval(60)
+                )
             }
+        } catch {
+            cleanPreviewState = nil
+            actionError = error.localizedDescription
         }
     }
 
     public func dismissCleanPreview() {
-        cleanPreviewResult = nil
+        cleanPreviewState = nil
         cleanStatusNotice = nil
     }
 
@@ -301,36 +395,75 @@ extension LoftViewModel {
         guard !isCleaningIdle else { return }
         isCleaningIdle = true
         defer { isCleaningIdle = false }
-        var args = ["clean", "--agent-idle", "4h", "--json"]
-        if dryRun { args.append("--dry-run") } else { args.append("--yes") }
-        let res = await CLIApplication.execute(arguments: args) { _ in self.context }
-        cleanPreviewResult = nil
-        if res.exitCode != 0 {
-            actionError = Self.extractCLIErrorMessage(from: res)
-        } else {
+        if dryRun {
+            await runCleanViaCLI(dryRun: true)
+            await refreshNow()
+            return
+        }
+        let now = context.clock.nowDate()
+        guard let preview = cleanPreviewState, now <= preview.expiresAt else {
+            cleanPreviewState = nil
+            cleanStatusNotice = "Clean preview expired; preview again."
+            return
+        }
+        let allowed = preview.allowedTargets
+        cleanPreviewState = nil
+        guard !allowed.isEmpty else { return }
+        var opts = CleanCommandOptions()
+        opts.agentIdleSec = 4 * 3600
+        opts.dryRun = false
+        opts.yes = true
+        opts.allowedTargets = allowed
+        do {
+            let data = try await CLIApplication.runCleanDirect(opts, context: context)
             actionError = nil
-            if let env = try? CLIJSON.makeDecoder().decode(
-                CleanEnvelopePayload.self,
-                from: Data(res.stdout.utf8)
-            ),
-               let data = env.data {
-                cleanStatusNotice = dryRun
-                    ? "\(data.totalCandidates) idle agent(s) eligible."
-                    : "Stopped \(data.stoppedCount)/\(data.totalCandidates) idle agent(s)."
+            if data.totalCandidates < allowed.count {
+                cleanStatusNotice = "Stopped \(data.stoppedCount) of \(allowed.count) previewed agent(s)."
+            } else {
+                cleanStatusNotice = "Stopped \(data.stoppedCount)/\(data.totalCandidates) idle agent(s)."
             }
+        } catch {
+            actionError = error.localizedDescription
         }
         await refreshNow()
     }
 
-    public func updateConfig(_ updated: LoftConfig) {
+    private func runCleanViaCLI(dryRun: Bool) async {
+        var args = ["clean", "--agent-idle", "4h", "--json"]
+        if dryRun { args.append("--dry-run") } else { args.append("--yes") }
+        let res = await CLIApplication.execute(arguments: args) { _ in self.context }
+        cleanPreviewState = nil
+        if res.exitCode != 0 {
+            actionError = Self.extractCLIErrorMessage(from: res)
+        } else if let env = try? CLIJSON.makeDecoder().decode(
+            CleanEnvelopePayload.self,
+            from: Data(res.stdout.utf8)
+        ),
+           let data = env.data {
+            actionError = nil
+            cleanStatusNotice = "\(data.totalCandidates) idle agent(s) eligible."
+        }
+    }
+
+    @discardableResult
+    public func saveConfig(_ updated: LoftConfig) -> String? {
+        let oldDefaultSort = config.ui.defaultSort
         do {
             try context.configStore.save(updated)
             config = updated
-            sortOrder = updated.ui.defaultSort
+            if updated.ui.defaultSort != oldDefaultSort {
+                sortOrder = updated.ui.defaultSort
+            }
             actionError = nil
+            return nil
         } catch {
             actionError = error.localizedDescription
+            return error.localizedDescription
         }
+    }
+
+    public func updateConfig(_ updated: LoftConfig) {
+        _ = saveConfig(updated)
     }
 }
 

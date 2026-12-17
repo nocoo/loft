@@ -61,11 +61,24 @@ public struct StopCommandOptions: Sendable, Equatable {
     }
 }
 
+public struct CleanTargetIdentity: Hashable, Sendable {
+    public let projectKey: String
+    public let rootPID: Int32
+    public let rootStartTimeEpochUs: Int64
+
+    public init(projectKey: String, rootPID: Int32, rootStartTimeEpochUs: Int64) {
+        self.projectKey = projectKey
+        self.rootPID = rootPID
+        self.rootStartTimeEpochUs = rootStartTimeEpochUs
+    }
+}
+
 public struct CleanCommandOptions: Sendable, Equatable {
     public var agentIdleSec: TimeInterval?
     public var byUptime: Bool = false
     public var dryRun: Bool = false
     public var yes: Bool = false
+    public var allowedTargets: Set<CleanTargetIdentity>?
 
     public init() {}
 }

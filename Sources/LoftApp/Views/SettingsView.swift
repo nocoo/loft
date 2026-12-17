@@ -5,8 +5,13 @@ import SwiftUI
 struct SettingsView: View {
     @Bindable var viewModel: LoftViewModel
 
-    @State private var symlinkStatus = LoginItemService.installedCLISymlinkTarget() ?? "Not installed"
+    @State private var symlinkState = LoginItemService.installedCLISymlinkState()
+    @State private var symlinkFeedback: String?
+    @State private var loginStatus = LoginItemService.shared.currentStatus()
+    @State private var loginFeedback: String?
     @State private var newProjectRoot = ""
+    @State private var adminURLDraft = ""
+    @State private var caddyURLError: String?
 
     var body: some View {
         ScrollView {
@@ -18,6 +23,14 @@ struct SettingsView: View {
                 caddyCard
             }
             .padding(18)
+        }
+        .onAppear { syncLocalState() }
+        .onChange(of: viewModel.config.caddy.adminURL) { _, newURL in
+            adminURLDraft = newURL
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            loginStatus = LoginItemService.shared.currentStatus()
+            symlinkState = LoginItemService.installedCLISymlinkState()
         }
     }
 
@@ -39,7 +52,7 @@ struct SettingsView: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Menu Bar Format").font(.system(size: 12.5, weight: .medium))
-                        Text("Preview: \(viewModel.menuBarTitle.isEmpty ? "[Icon Only]" : viewModel.menuBarTitle)")
+                        Text("Sample: \(formatExampleText) · Live: \(liveMenuLabel)")
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundStyle(LoftTheme.inkTertiary)
                     }
@@ -75,39 +88,50 @@ struct SettingsView: View {
 
                 Divider().overlay(LoftTheme.dividerColor)
 
-                HStack {
-                    Toggle("Launch at Login", isOn: Binding(
-                        get: { viewModel.config.ui.launchAtLogin },
-                        set: { enabled in
-                            mutateConfig { $0.ui.launchAtLogin = enabled }
-                            _ = LoginItemService.shared.apply(enabled: enabled)
-                        }
-                    ))
-                    Spacer()
-                    Text("Status: \(LoginItemService.shared.currentStatus().rawValue)")
-                        .font(.system(size: 11))
-                        .foregroundStyle(LoftTheme.inkTertiary)
-                    Button("System Settings") { LoginItemService.shared.openSystemLoginSettings() }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Toggle("Launch at Login", isOn: Binding(
+                            get: { viewModel.config.ui.launchAtLogin && loginStatus == .enabled },
+                            set: { enabled in toggleLaunchAtLogin(enabled) }
+                        ))
+                        Spacer()
+                        Text(loginStatus.rawValue)
+                            .font(.system(size: 11))
+                            .foregroundStyle(
+                                loginStatus == .requiresApproval ? LoftTheme.amber : LoftTheme.inkTertiary
+                            )
+                        Button("System Settings") { LoginItemService.shared.openSystemLoginSettings() }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                    }
+                    if let loginFeedback {
+                        Text(loginFeedback)
+                            .font(.system(size: 11))
+                            .foregroundStyle(LoftTheme.coral)
+                    }
                 }
 
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("CLI Symlink (loft)").font(.system(size: 12.5, weight: .medium))
-                        Text(symlinkStatus)
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(LoftTheme.inkTertiary)
-                    }
-                    Spacer()
-                    Button("Install Symlink") {
-                        switch LoginItemService.installCLISymlink() {
-                        case let .success(path): symlinkStatus = path
-                        case let .failure(err): symlinkStatus = err.message
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("CLI Symlink (loft)").font(.system(size: 12.5, weight: .medium))
+                            Text(symlinkState.summaryText)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(
+                                    symlinkState.canInstallSafely ? LoftTheme.inkTertiary : LoftTheme.amber
+                                )
                         }
+                        Spacer()
+                        Button("Install Symlink") { installSymlink() }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(!symlinkState.canInstallSafely)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    if let symlinkFeedback {
+                        Text(symlinkFeedback)
+                            .font(.system(size: 11))
+                            .foregroundStyle(LoftTheme.coral)
+                    }
                 }
             }
         }
@@ -183,9 +207,29 @@ struct SettingsView: View {
                     "Memory Warning Threshold: \(viewModel.config.alerts.memoryWarnMB) MB",
                     value: Binding(
                         get: { viewModel.config.alerts.memoryWarnMB },
-                        set: { val in mutateConfig { $0.alerts.memoryWarnMB = val } }
+                        set: { val in
+                            mutateConfig { cfg in
+                                cfg.alerts.memoryWarnMB = val
+                                if cfg.alerts.memoryCriticalMB < val {
+                                    cfg.alerts.memoryCriticalMB = val
+                                }
+                            }
+                        }
                     ),
                     in: 256...32768,
+                    step: 256
+                )
+                Stepper(
+                    "Memory Critical Threshold: \(viewModel.config.alerts.memoryCriticalMB) MB",
+                    value: Binding(
+                        get: { viewModel.config.alerts.memoryCriticalMB },
+                        set: { val in
+                            mutateConfig { cfg in
+                                cfg.alerts.memoryCriticalMB = max(val, cfg.alerts.memoryWarnMB)
+                            }
+                        }
+                    ),
+                    in: max(viewModel.config.alerts.memoryWarnMB, 256)...32768,
                     step: 256
                 )
                 Toggle("Desktop Notifications", isOn: Binding(
@@ -195,8 +239,10 @@ struct SettingsView: View {
             }
         }
     }
+}
 
-    private var caddyCard: some View {
+private extension SettingsView {
+    var caddyCard: some View {
         LoftBentoCard(padding: 14) {
             VStack(alignment: .leading, spacing: 10) {
                 sectionTitle("Caddy Admin Integration", icon: "network")
@@ -204,18 +250,38 @@ struct SettingsView: View {
                     get: { viewModel.config.caddy.enabled },
                     set: { val in mutateConfig { $0.caddy.enabled = val } }
                 ))
-                HStack {
+                HStack(spacing: 8) {
                     Text("Admin URL").font(.system(size: 12.5, weight: .medium))
                     Spacer()
-                    TextField("http://127.0.0.1:2019", text: Binding(
-                        get: { viewModel.config.caddy.adminURL },
-                        set: { val in mutateConfig { $0.caddy.adminURL = val } }
-                    ))
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 240)
+                    TextField("http://127.0.0.1:2019", text: $adminURLDraft)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 240)
+                        .onSubmit { applyAdminURL() }
+                    Button("Apply") { applyAdminURL() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(adminURLDraft == viewModel.config.caddy.adminURL)
+                }
+                if let caddyURLError {
+                    Text(caddyURLError)
+                        .font(.system(size: 11))
+                        .foregroundStyle(LoftTheme.coral)
                 }
             }
         }
+    }
+
+    private var formatExampleText: String {
+        switch viewModel.config.ui.menuBarFormat {
+        case .iconOnly: return "[Icon]"
+        case .count: return "3"
+        case .countAndMemory: return "3 · 412 MB"
+        }
+    }
+
+    private var liveMenuLabel: String {
+        let trimmed = viewModel.menuBarTitle.trimmingCharacters(in: .whitespaces)
+        return trimmed.isEmpty ? "icon" : trimmed
     }
 
     private func sectionTitle(_ title: String, icon: String) -> some View {
@@ -226,6 +292,46 @@ struct SettingsView: View {
             Text(title)
                 .font(.system(size: 13.5, weight: .semibold))
                 .foregroundStyle(LoftTheme.inkPrimary)
+        }
+    }
+
+    private func syncLocalState() {
+        adminURLDraft = viewModel.config.caddy.adminURL
+        loginStatus = LoginItemService.shared.currentStatus()
+        symlinkState = LoginItemService.installedCLISymlinkState()
+    }
+
+    private func toggleLaunchAtLogin(_ enabled: Bool) {
+        loginFeedback = nil
+        switch LoginItemService.shared.apply(enabled: enabled) {
+        case let .success(status):
+            loginStatus = status
+            mutateConfig { $0.ui.launchAtLogin = enabled }
+        case let .failure(err):
+            loginStatus = LoginItemService.shared.currentStatus()
+            loginFeedback = err.message
+        }
+    }
+
+    private func installSymlink() {
+        symlinkFeedback = nil
+        switch LoginItemService.installCLISymlink() {
+        case .success:
+            symlinkState = LoginItemService.installedCLISymlinkState()
+        case let .failure(err):
+            symlinkFeedback = err.message
+            symlinkState = LoginItemService.installedCLISymlinkState()
+        }
+    }
+
+    private func applyAdminURL() {
+        let trimmed = adminURLDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        var next = viewModel.config
+        next.caddy.adminURL = trimmed
+        if let err = viewModel.saveConfig(next) {
+            caddyURLError = err
+        } else {
+            caddyURLError = nil
         }
     }
 
@@ -247,6 +353,6 @@ struct SettingsView: View {
     private func mutateConfig(_ transform: (inout LoftConfig) -> Void) {
         var next = viewModel.config
         transform(&next)
-        viewModel.updateConfig(next)
+        _ = viewModel.saveConfig(next)
     }
 }

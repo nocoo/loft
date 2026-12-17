@@ -6,7 +6,7 @@ import Observation
 public final class LoftViewModel {
     public private(set) var snapshot: ScanSnapshot?
     public var config: LoftConfig
-    public private(set) var services: [ServiceDefinition]
+    public internal(set) var services: [ServiceDefinition]
     public var searchText: String = ""
     public var sortOrder: SortOption
     public var selectedPopoverFilter: PopoverFilter = .all
@@ -15,11 +15,13 @@ public final class LoftViewModel {
     public private(set) var pendingForceTokens: [String: ForceCloseToken] = [:]
     public private(set) var memoryHistoryBytes: [UInt64] = []
     public private(set) var cpuHistoryPercent: [Double] = []
-    public internal(set) var cleanPreviewResult: CleanResultData?
+    public internal(set) var cleanPreviewState: CleanPreviewState?
+    public var cleanPreviewResult: CleanResultData? { cleanPreviewState?.result }
     public var isCleaningIdle: Bool = false
     public var cleanStatusNotice: String?
     public var actionError: String?
     public var scanError: String?
+    public private(set) var lastSuccessfulScanAt: Date?
     public var lastError: String? { actionError ?? scanError }
     public var isPopoverVisible: Bool = false
     public var isMainWindowVisible: Bool = false
@@ -152,8 +154,10 @@ public final class LoftViewModel {
         guard newSnapshot.generation > latestGeneration else { return false }
         latestGeneration = newSnapshot.generation
         snapshot = newSnapshot
+        lastSuccessfulScanAt = context.clock.nowDate()
         appendTelemetrySample()
         pruneStaleForceTokens(against: newSnapshot)
+        pruneExpiredCleanPreview()
         let now = context.clock.nowDate()
         for alert in newSnapshot.alerts where alert.status == .active && shouldNotify(alert: alert, now: now) {
             onAlertTriggered?(alert)
@@ -161,15 +165,36 @@ public final class LoftViewModel {
         return true
     }
 
+    private func pruneExpiredCleanPreview() {
+        if let preview = cleanPreviewState, context.clock.nowDate() > preview.expiresAt {
+            cleanPreviewState = nil
+        }
+    }
+
     private func pruneStaleForceTokens(against snap: ScanSnapshot) {
         let nowEpoch = context.clock.nowDate().timeIntervalSince1970
         let activeGroups = snap.groups.filter { $0.serviceState != .stopped && !$0.trees.isEmpty }
-        let activeLiveKeys = Set(activeGroups.map(\.projectKey))
-        let activeLivePIDs = Set(activeGroups.flatMap(\.trees).flatMap(\.allNodes).map(\.pid))
+        let activeByKey: [String: Set<ProcessIdentity>] = Dictionary(
+            uniqueKeysWithValues: activeGroups.map { group in
+                let ids = Set(
+                    group.trees.flatMap(\.allNodes).map {
+                        ProcessIdentity(pid: $0.pid, startTimeEpochUs: $0.startTimeEpochUs)
+                    }
+                )
+                return (group.projectKey, ids)
+            }
+        )
+        let allActiveInstances = Set(activeByKey.values.flatMap { $0 })
         pendingForceTokens = pendingForceTokens.filter { key, token in
             guard !token.consumed && token.expiresAtEpochSec > nowEpoch else { return false }
-            return activeLiveKeys.contains(key)
-                || token.survivingInstances.contains { activeLivePIDs.contains($0.pid) }
+            let tokenIDs = token.survivingInstances.map {
+                ProcessIdentity(pid: $0.pid, startTimeEpochUs: $0.startTimeEpochUs)
+            }
+            guard !tokenIDs.isEmpty else { return false }
+            if let sameGroup = activeByKey[key] {
+                return tokenIDs.contains { sameGroup.contains($0) }
+            }
+            return tokenIDs.contains { allActiveInstances.contains($0) }
         }
     }
 
@@ -259,7 +284,7 @@ public final class LoftViewModel {
         if memoryHistoryBytes.count > 16 {
             memoryHistoryBytes.removeFirst(memoryHistoryBytes.count - 16)
         }
-        if let cpu = telemetryCPUPercent {
+        if telemetryCPUCoverage == .complete, let cpu = telemetryCPUPercent {
             cpuHistoryPercent.append(cpu)
             if cpuHistoryPercent.count > 16 {
                 cpuHistoryPercent.removeFirst(cpuHistoryPercent.count - 16)
