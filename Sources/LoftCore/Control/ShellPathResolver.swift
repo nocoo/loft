@@ -7,32 +7,42 @@ public protocol ShellExecuting: Sendable {
 public struct SystemShellExecutor: ShellExecuting {
     public init() {}
 
+    private final class ShellDrainBox: @unchecked Sendable {
+        var data = Data()
+    }
+
     public func runLoginShellPath(shell: String, timeoutSec: TimeInterval) -> String? {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: shell)
         process.arguments = ["-lc", "printf \"%s\" \"$PATH\""]
         let outPipe = Pipe()
         process.standardOutput = outPipe
-        process.standardError = Pipe()
+        process.standardError = FileHandle.nullDevice
         process.standardInput = FileHandle.nullDevice
 
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
         do {
             try process.run()
         } catch {
             return nil
         }
 
-        let deadline = Date().addingTimeInterval(timeoutSec)
-        while process.isRunning && Date() < deadline {
-            Thread.sleep(forTimeInterval: 0.02)
+        let box = ShellDrainBox()
+        let drained = DispatchGroup()
+        drained.enter()
+        DispatchQueue.global(qos: .utility).async {
+            box.data = outPipe.fileHandleForReading.readDataToEndOfFile()
+            drained.leave()
         }
-        if process.isRunning {
+        if exited.wait(timeout: .now() + timeoutSec) == .timedOut {
             process.terminate()
+            _ = exited.wait(timeout: .now() + 0.5)
             return nil
         }
+        _ = drained.wait(timeout: .now() + 1.0)
         guard process.terminationStatus == 0 else { return nil }
-        let data = outPipe.fileHandleForReading.readDataToEndOfFile()
-        let raw = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let raw = String(data: box.data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
         return (raw?.isEmpty == false) ? raw : nil
     }
 }

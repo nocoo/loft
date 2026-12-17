@@ -1,9 +1,14 @@
-import Foundation
-import LoftCore
+import AppKit
 
 @main
-struct LoftAppPlaceholder {
+struct LoftAppEntry {
     static func main() {
-        _ = LoftCoreInfo.version
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        withExtendedLifetime(delegate) {
+            app.run()
+        }
     }
 }
