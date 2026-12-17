@@ -125,9 +125,168 @@ Always pass `--json` for programmatic parsing. Never guess PIDs or blindly `kill
         "data": {},
         "error": {
           "type": ["object", "null"],
+          "required": ["code", "message"],
           "properties": {
             "code": { "type": "string" },
             "message": { "type": "string" }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "ok": { "const": true }, "command": { "const": "ls" } } },
+          "then": { "properties": { "data": { "$ref": "#/$defs/ListData" } } }
+        },
+        {
+          "if": { "properties": { "ok": { "const": true }, "command": { "const": "inspect" } } },
+          "then": { "properties": { "data": { "$ref": "#/$defs/InspectData" } } }
+        },
+        {
+          "if": { "properties": { "ok": { "const": true }, "command": { "const": "alerts" } } },
+          "then": { "properties": { "data": { "type": "array", "items": { "$ref": "#/$defs/AlertItem" } } } }
+        },
+        {
+          "if": { "properties": { "ok": { "const": true }, "command": { "const": "clean" } } },
+          "then": { "properties": { "data": { "$ref": "#/$defs/CleanData" } } }
+        },
+        {
+          "if": { "properties": { "ok": { "const": true }, "command": { "const": "caddy status" } } },
+          "then": { "properties": { "data": { "$ref": "#/$defs/CaddyStatus" } } }
+        },
+        {
+          "if": { "properties": { "ok": { "const": true }, "command": { "const": "caddy routes" } } },
+          "then": { "properties": { "data": { "type": "array", "items": { "$ref": "#/$defs/CaddyRoute" } } } }
+        },
+        {
+          "if": { "properties": { "ok": { "const": true }, "command": { "const": "doctor" } } },
+          "then": { "properties": { "data": { "$ref": "#/$defs/DoctorReport" } } }
+        },
+        {
+          "if": { "properties": { "ok": { "const": true }, "command": { "const": "logs" } } },
+          "then": { "properties": { "data": { "$ref": "#/$defs/LogTailResult" } } }
+        }
+      ],
+      "$defs": {
+        "Coverage": {
+          "type": "object",
+          "required": ["totalPIDs", "inaccessiblePIDCount", "isComplete"],
+          "properties": {
+            "totalPIDs": { "type": "integer" },
+            "inaccessiblePIDCount": { "type": "integer" },
+            "uninspectedSocketPIDCount": { "type": "integer" },
+            "isComplete": { "type": "boolean" }
+          }
+        },
+        "CaddyRoute": {
+          "type": "object",
+          "required": ["host", "upstreamDial", "routeProtocol"],
+          "properties": {
+            "host": { "type": "string" },
+            "upstreamDial": { "type": "string" },
+            "upstreamPort": { "type": ["integer", "null"] },
+            "routeProtocol": { "type": "string" }
+          }
+        },
+        "CaddyStatus": {
+          "type": "object",
+          "required": ["enabled", "reachable", "adminURL", "routeCount", "routes"],
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "reachable": { "type": "boolean" },
+            "listening443": { "type": "boolean" },
+            "adminURL": { "type": "string" },
+            "routeCount": { "type": "integer" },
+            "routes": { "type": "array", "items": { "$ref": "#/$defs/CaddyRoute" } }
+          }
+        },
+        "ServiceGroup": {
+          "type": "object",
+          "required": [
+            "projectKey", "section", "title", "isOwnProject", "trees", "totalFootprintBytes", "listeningSockets"
+          ],
+          "properties": {
+            "projectKey": { "type": "string" },
+            "section": { "type": "string", "enum": ["services", "dev", "background", "otherPorts"] },
+            "title": { "type": "string" },
+            "isOwnProject": { "type": "boolean" },
+            "totalFootprintBytes": { "type": "integer" },
+            "trees": { "type": "array" },
+            "listeningSockets": { "type": "array" }
+          }
+        },
+        "AlertItem": {
+          "type": "object",
+          "required": ["type", "severity", "status", "targetKey", "title", "message"],
+          "properties": {
+            "type": { "type": "string" },
+            "severity": { "type": "string", "enum": ["info", "warning", "critical"] },
+            "status": { "type": "string" },
+            "targetKey": { "type": "string" },
+            "title": { "type": "string" },
+            "message": { "type": "string" }
+          }
+        },
+        "ListData": {
+          "type": "object",
+          "required": ["coverage", "groups", "alerts", "caddy"],
+          "properties": {
+            "coverage": { "$ref": "#/$defs/Coverage" },
+            "groups": { "type": "array", "items": { "$ref": "#/$defs/ServiceGroup" } },
+            "alerts": { "type": "array", "items": { "$ref": "#/$defs/AlertItem" } },
+            "caddy": { "$ref": "#/$defs/CaddyStatus" }
+          }
+        },
+        "InspectData": {
+          "type": "object",
+          "required": ["coverage", "targets"],
+          "properties": {
+            "coverage": { "$ref": "#/$defs/Coverage" },
+            "targets": { "type": "array" }
+          }
+        },
+        "CleanData": {
+          "type": "object",
+          "required": [
+            "dryRun", "byUptime", "totalCandidates", "stoppedCount",
+            "timeoutCount", "reassignedCount", "skippedCount", "failedCount", "items"
+          ],
+          "properties": {
+            "dryRun": { "type": "boolean" },
+            "byUptime": { "type": "boolean" },
+            "totalCandidates": { "type": "integer" },
+            "stoppedCount": { "type": "integer" },
+            "timeoutCount": { "type": "integer" },
+            "reassignedCount": { "type": "integer" },
+            "skippedCount": { "type": "integer" },
+            "failedCount": { "type": "integer" },
+            "items": { "type": "array" }
+          }
+        },
+        "DoctorReport": {
+          "type": "object",
+          "required": [
+            "healthy", "socketPath", "socketPathUTF8Bytes", "socketPathValid",
+            "daemonOnline", "scanComplete", "caddyReachable", "pendingTransitions", "issues"
+          ],
+          "properties": {
+            "healthy": { "type": "boolean" },
+            "socketPath": { "type": "string" },
+            "socketPathUTF8Bytes": { "type": "integer" },
+            "socketPathValid": { "type": "boolean" },
+            "daemonOnline": { "type": "boolean" },
+            "scanComplete": { "type": "boolean" },
+            "caddyReachable": { "type": "boolean" },
+            "pendingTransitions": { "type": "array", "items": { "type": "string" } },
+            "issues": { "type": "array", "items": { "type": "string" } }
+          }
+        },
+        "LogTailResult": {
+          "type": "object",
+          "required": ["lines", "nextOffset", "truncatedByBytes"],
+          "properties": {
+            "lines": { "type": "array", "items": { "type": "string" } },
+            "nextOffset": { "type": "integer" },
+            "truncatedByBytes": { "type": "boolean" }
           }
         }
       }

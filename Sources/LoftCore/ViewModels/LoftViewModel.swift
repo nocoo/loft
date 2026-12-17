@@ -12,7 +12,9 @@ public final class LoftViewModel {
     public var expandedGroupKeys: Set<String> = []
     public private(set) var stoppingTargets: Set<String> = []
     public private(set) var pendingForceTokens: [String: ForceCloseToken] = [:]
-    public var lastError: String?
+    public var actionError: String?
+    public var scanError: String?
+    public var lastError: String? { actionError ?? scanError }
     public var isPopoverVisible: Bool = false
     public var isMainWindowVisible: Bool = false
     public private(set) var isRefreshing: Bool = false
@@ -157,14 +159,18 @@ public final class LoftViewModel {
         }
     }
 
+    public func dismissActionError() {
+        actionError = nil
+    }
+
     public func reloadConfiguration() {
         do {
             config = try context.configStore.load()
             sortOrder = config.ui.defaultSort
             services = try context.serviceStore.load().services
-            lastError = nil
+            scanError = nil
         } catch {
-            lastError = error.localizedDescription
+            scanError = error.localizedDescription
         }
     }
 
@@ -177,19 +183,25 @@ public final class LoftViewModel {
             let loadedServices = try context.serviceStore.load().services
             services = loadedServices
             let pidStates = CLIApplication.loadPidStates(paths: context.paths, services: loadedServices)
+            let opts = ScanRunOptions(
+                forceRefreshLaunchd: forceLaunchd,
+                forceRefreshCaddy: forceCaddy,
+                isOnlineDaemon: true,
+                expectedIntervalSec: activePollingIntervalSec,
+                waitIfInFlight: forceLaunchd || forceCaddy,
+                awaitExternalRefresh: forceLaunchd || forceCaddy
+            )
             if let snap = await context.scanCoordinator.runOnce(
                 config: config,
                 services: loadedServices,
                 pidStates: pidStates,
-                forceRefreshLaunchd: forceLaunchd,
-                forceRefreshCaddy: forceCaddy,
-                isOnlineDaemon: true
+                options: opts
             ) {
                 _ = applySnapshot(snap)
             }
-            lastError = nil
+            scanError = nil
         } catch {
-            lastError = error.localizedDescription
+            scanError = error.localizedDescription
         }
     }
 

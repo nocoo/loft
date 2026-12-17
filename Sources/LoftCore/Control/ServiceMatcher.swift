@@ -63,7 +63,7 @@ public enum ServiceMatcher {
         launchdSnapshot: LaunchdSnapshot
     ) -> ServiceStateReport {
         let label = service.launchd.label
-        if let job = launchdSnapshot.jobsByLabel[label], let pid = job.pid {
+        if let job = launchdSnapshot.jobsByLabel[label], job.isLoaded, let pid = job.pid {
             if let expectedPlist = service.launchd.plistPath,
                let actualPlist = job.plistPath,
                canonicalPath(expectedPlist) != canonicalPath(actualPlist) {

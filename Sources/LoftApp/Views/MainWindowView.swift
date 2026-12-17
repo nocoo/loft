@@ -14,19 +14,34 @@ struct MainWindowView: View {
     @Binding var selectedServiceID: String?
 
     var body: some View {
-        TabView(selection: $selectedTab) {
-            allPortsTab
-                .tabItem { Label("All Ports", systemImage: "network") }
-                .tag(MainWindowTab.allPorts)
-            ServicesInspectorView(viewModel: viewModel, selectedServiceID: $selectedServiceID)
-                .tabItem { Label("Services", systemImage: "server.rack") }
-                .tag(MainWindowTab.services)
-            caddyRoutesTab
-                .tabItem { Label("Caddy", systemImage: "arrow.triangle.branch") }
-                .tag(MainWindowTab.caddy)
-            SettingsView(viewModel: viewModel)
-                .tabItem { Label("Settings", systemImage: "gearshape") }
-                .tag(MainWindowTab.settings)
+        VStack(spacing: 0) {
+            if let actionErr = viewModel.actionError {
+                HStack(spacing: 8) {
+                    Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
+                    Text(actionErr).font(.caption).lineLimit(2)
+                    Spacer()
+                    Button("Dismiss") { viewModel.dismissActionError() }
+                        .buttonStyle(.borderless)
+                        .font(.caption)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Color.red.opacity(0.14))
+            }
+            TabView(selection: $selectedTab) {
+                allPortsTab
+                    .tabItem { Label("All Ports", systemImage: "network") }
+                    .tag(MainWindowTab.allPorts)
+                ServicesInspectorView(viewModel: viewModel, selectedServiceID: $selectedServiceID)
+                    .tabItem { Label("Services", systemImage: "server.rack") }
+                    .tag(MainWindowTab.services)
+                caddyRoutesTab
+                    .tabItem { Label("Caddy", systemImage: "arrow.triangle.branch") }
+                    .tag(MainWindowTab.caddy)
+                SettingsView(viewModel: viewModel)
+                    .tabItem { Label("Settings", systemImage: "gearshape") }
+                    .tag(MainWindowTab.settings)
+            }
         }
         .frame(minWidth: 780, minHeight: 520)
     }

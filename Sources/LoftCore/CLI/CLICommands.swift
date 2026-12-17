@@ -155,9 +155,13 @@ public enum CLIApplication {
             config: config,
             services: services,
             pidStates: pidStates,
-            forceRefreshLaunchd: true,
-            forceRefreshCaddy: !noCaddy,
-            isOnlineDaemon: daemonOnline
+            options: ScanRunOptions(
+                forceRefreshLaunchd: true,
+                forceRefreshCaddy: !noCaddy,
+                isOnlineDaemon: false,
+                waitIfInFlight: true,
+                awaitExternalRefresh: true
+            )
         )
         if let sampleSec, sampleSec > 0 {
             try await context.clock.sleep(nanoseconds: UInt64(sampleSec) * 1_000_000_000)
@@ -165,9 +169,13 @@ public enum CLIApplication {
                 config: config,
                 services: services,
                 pidStates: pidStates,
-                forceRefreshLaunchd: false,
-                forceRefreshCaddy: false,
-                isOnlineDaemon: daemonOnline
+                options: ScanRunOptions(
+                    forceRefreshLaunchd: false,
+                    forceRefreshCaddy: false,
+                    isOnlineDaemon: false,
+                    waitIfInFlight: true,
+                    awaitExternalRefresh: true
+                )
             )
         }
         guard let resolved = snap else {
@@ -261,15 +269,32 @@ public enum CLIApplication {
         return CLIExecutionResult(exitCode: 0, stdout: out)
     }
 
+    static func fetchDaemonHistory(context: CLIRuntimeContext) async -> DaemonHistorySnapshot? {
+        guard let resp = try? await context.socketClient.send(
+            request: ControlRequest(method: "history.snapshot"),
+            isMutation: false,
+            gracefulTimeoutSec: 3
+        ), resp.ok, let json = resp.payload, let data = json.data(using: .utf8) else {
+            return nil
+        }
+        return try? CLIJSON.makeDecoder().decode(DaemonHistorySnapshot.self, from: data)
+    }
+
     private static func runAlerts(
         sampleSec: Int?,
         json: Bool,
         context: CLIRuntimeContext
     ) async throws -> CLIExecutionResult {
         let env = try await scanFresh(context: context, sampleSec: sampleSec)
+        let alerts: [AlertItem]
+        if env.daemonOnline, let history = await fetchDaemonHistory(context: context) {
+            alerts = history.alerts
+        } else {
+            alerts = env.snapshot.alerts
+        }
         let out = json
-            ? CLIJSON.encodeEnvelope(command: "alerts", data: env.snapshot.alerts, date: context.clock.nowDate())
-            : CLIOutputFormatter.formatAlerts(env.snapshot.alerts)
+            ? CLIJSON.encodeEnvelope(command: "alerts", data: alerts, date: context.clock.nowDate())
+            : CLIOutputFormatter.formatAlerts(alerts)
         return CLIExecutionResult(exitCode: 0, stdout: out)
     }
 

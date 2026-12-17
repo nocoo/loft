@@ -7,10 +7,26 @@ public struct FreshScanEnvironment {
     public let daemonOnline: Bool
 }
 
-private struct CleanCandidateEntry {
-    let group: ServiceGroup
-    let tree: ProcessTree
-    let candidate: CleanCandidate
+private extension CLIApplication {
+    static func runStopServiceIfLaunchd(
+        _ hit: ResolvedTarget,
+        opts: StopCommandOptions,
+        json: Bool,
+        ctx: CLIRuntimeContext
+    ) async throws -> CLIExecutionResult? {
+        guard let svc = hit.serviceDefinition else { return nil }
+        try ctx.launchAgentManager.reconcileOrThrow(serviceId: svc.id, serviceStore: ctx.serviceStore)
+        guard svc.mode == .launchd, opts.singlePid == nil else { return nil }
+        if !opts.dryRun {
+            let snap = ctx.launchdInspector.refresh(queryPrintForRunning: false)
+            try ctx.launchAgentManager.stop(service: svc, snapshot: snap)
+        }
+        let data = ["status": opts.dryRun ? "dryRun" : "stopped", "target": hit.targetLabel]
+        let out = json
+            ? CLIJSON.encodeEnvelope(command: "stop", data: data, date: ctx.clock.nowDate())
+            : "Stopped LaunchAgent '\(svc.id)'.\n"
+        return CLIExecutionResult(exitCode: 0, stdout: out)
+    }
 }
 
 extension CLIApplication {
@@ -27,16 +43,8 @@ extension CLIApplication {
             destructive: true
         )
         let hit = targets[0]
-        if let svc = hit.serviceDefinition, svc.mode == .launchd, opts.singlePid == nil {
-            if !opts.dryRun {
-                let snap = context.launchdInspector.refresh(queryPrintForRunning: false)
-                try context.launchAgentManager.stop(service: svc, snapshot: snap)
-            }
-            let data = ["status": opts.dryRun ? "dryRun" : "stopped", "target": hit.targetLabel]
-            let out = json
-                ? CLIJSON.encodeEnvelope(command: "stop", data: data, date: context.clock.nowDate())
-                : "Stopped LaunchAgent '\(svc.id)'.\n"
-            return CLIExecutionResult(exitCode: 0, stdout: out)
+        if let launchdResult = try await runStopServiceIfLaunchd(hit, opts: opts, json: json, ctx: context) {
+            return launchdResult
         }
 
         let scope: CloseScope = opts.singlePid.map { .singlePid($0) } ?? .tree
@@ -111,53 +119,6 @@ extension CLIApplication {
         case let .survivingAfterKill(pids):
             throw LoftError(code: .runtimeError, message: "Process(es) survived SIGKILL: \(pids)")
         }
-    }
-
-    static func runClean(
-        _ opts: CleanCommandOptions,
-        json: Bool,
-        context: CLIRuntimeContext
-    ) async throws -> CLIExecutionResult {
-        let env = try await scanFresh(context: context)
-        if !env.daemonOnline && !opts.byUptime {
-            throw LoftError(
-                code: .insufficientHistory,
-                message: "Loft.app is offline; pass --by-uptime to clean idle coding-agent trees by process age."
-            )
-        }
-        let thresholdSec = opts.agentIdleSec ?? 4 * 3600
-        let nowUs = Int64(context.clock.nowDate().timeIntervalSince1970 * 1_000_000)
-        var candidates: [CleanCandidateEntry] = []
-        for group in env.snapshot.groups where group.section == .dev {
-            for tree in group.trees where tree.origin.kind == .codingAgent {
-                let ageSec = Double(max(0, nowUs - tree.root.startTimeEpochUs)) / 1_000_000
-                if ageSec >= thresholdSec {
-                    let cand = CleanCandidate(
-                        projectKey: group.projectKey,
-                        rootPID: tree.root.pid,
-                        ageSeconds: ageSec,
-                        ports: tree.listeningSockets.map(\.port)
-                    )
-                    candidates.append(CleanCandidateEntry(group: group, tree: tree, candidate: cand))
-                }
-            }
-        }
-        if !opts.dryRun {
-            for item in candidates {
-                _ = try await context.terminator.stop(
-                    group: item.group,
-                    trees: [item.tree],
-                    scope: .tree,
-                    targetLabel: "pid:\(item.tree.root.pid)",
-                    config: env.config.termination
-                )
-            }
-        }
-        let list = candidates.map(\.candidate)
-        let out = json
-            ? CLIJSON.encodeEnvelope(command: "clean", data: list, date: context.clock.nowDate())
-            : "Cleaned \(list.count) coding-agent tree(s) (dryRun=\(opts.dryRun)).\n"
-        return CLIExecutionResult(exitCode: 0, stdout: out)
     }
 
     static func runCaddyStatus(json: Bool, context: CLIRuntimeContext) async throws -> CLIExecutionResult {

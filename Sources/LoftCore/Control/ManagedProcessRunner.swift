@@ -111,19 +111,22 @@ public struct ManagedProcessRunner: Sendable {
     private let pathResolver: any ShellPathResolving
     private let identityChecker: any ProcessIdentityChecking
     private let clock: any ClockProviding
+    private let childWatcher: (any ChildProcessWatching)?
 
     public init(
         paths: ConfigPaths,
         spawner: any ProcessSpawning = PosixProcessSpawner(),
         pathResolver: any ShellPathResolving = ShellPathResolver(),
         identityChecker: any ProcessIdentityChecking = SystemProcessSignalAdapter(),
-        clock: any ClockProviding = SystemClock()
+        clock: any ClockProviding = SystemClock(),
+        childWatcher: (any ChildProcessWatching)? = nil
     ) {
         self.paths = paths
         self.spawner = spawner
         self.pathResolver = pathResolver
         self.identityChecker = identityChecker
         self.clock = clock
+        self.childWatcher = childWatcher
     }
 
     public func readPidState(serviceId: String) throws -> RuntimePidState? {
@@ -221,7 +224,13 @@ public struct ManagedProcessRunner: Sendable {
             environment: env,
             logPath: spec.logURL.path
         )
-        let childPID = try spawner.spawn(request: request)
+        let childPID: Int32
+        do {
+            childPID = try spawner.spawn(request: request)
+        } catch {
+            clearStartingPlaceholder(serviceId: service.id, operationId: operationId)
+            throw error
+        }
         let liveStart = identityChecker.liveIdentity(pid: childPID)?.startTimeEpochUs
             ?? Int64(clock.nowDate().timeIntervalSince1970 * 1_000_000)
 
@@ -239,7 +248,18 @@ public struct ManagedProcessRunner: Sendable {
             startedAtEpochSec: clock.nowDate().timeIntervalSince1970
         )
         try writePidState(running, serviceId: service.id)
+        if spec.owner == "app" {
+            childWatcher?.watch(service: service, pidState: running, runner: self)
+        }
         return running
+    }
+
+    private func clearStartingPlaceholder(serviceId: String, operationId: String) {
+        if let current = try? readPidState(serviceId: serviceId),
+           current.state == .starting,
+           current.operationId == operationId {
+            try? FileManager.default.removeItem(at: paths.pidStateURL(for: serviceId))
+        }
     }
 
     public func rotateStoppedLogIfNeeded(at logURL: URL) throws {

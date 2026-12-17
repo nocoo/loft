@@ -100,13 +100,16 @@ public struct LaunchAgentManager: Sendable {
         let target = "\(domain)/\(label)"
         return try withServiceAndLaunchdLock(serviceId: service.id, label: label) {
             let job = snapshot.jobsByLabel[label]
-            if job?.pid != nil { return }
-            if job == nil {
+            let isLoaded = job?.isLoaded == true
+            if isLoaded && job?.pid != nil { return }
+            if !isLoaded {
                 try runLaunchctl(["bootstrap", domain, plistPath], failurePrefix: "launchctl bootstrap")
+                if !service.launchd.runAtLoad {
+                    try runLaunchctl(["kickstart", target], failurePrefix: "launchctl kickstart")
+                }
+                return
             }
-            if !service.launchd.runAtLoad || job != nil {
-                try runLaunchctl(["kickstart", target], failurePrefix: "launchctl kickstart")
-            }
+            try runLaunchctl(["kickstart", target], failurePrefix: "launchctl kickstart")
         }
     }
 
@@ -117,7 +120,7 @@ public struct LaunchAgentManager: Sendable {
         }
         let label = service.launchd.label
         return try withServiceAndLaunchdLock(serviceId: service.id, label: label) {
-            if snapshot.jobsByLabel[label] != nil {
+            if snapshot.isLoaded(label: label) {
                 try runLaunchctl(["bootout", "gui/\(uid)/\(label)"], failurePrefix: "launchctl bootout")
             }
         }
@@ -130,7 +133,7 @@ public struct LaunchAgentManager: Sendable {
         }
         let label = service.launchd.label
         return try withServiceAndLaunchdLock(serviceId: service.id, label: label) {
-            if snapshot.jobsByLabel[label] != nil {
+            if snapshot.isLoaded(label: label) {
                 try runLaunchctl(["kickstart", "-k", "gui/\(uid)/\(label)"], failurePrefix: "launchctl kickstart -k")
             } else {
                 guard let plistPath = service.launchd.plistPath else {
@@ -145,10 +148,11 @@ public struct LaunchAgentManager: Sendable {
     }
 
     public func promote(request: PromoteRequest, serviceStore: ServiceStore) async throws -> PromoteOutcome {
-        try ensureLaunchdMutationAllowed()
         let service = request.service
         let options = request.options
-        let config = request.config
+        if !options.dryRun {
+            try ensureLaunchdMutationAllowed()
+        }
         guard service.mode == .loft else {
             throw LoftError(code: .invalidArgs, message: "Service '\(service.id)' is already mode 'launchd'.")
         }
@@ -158,6 +162,47 @@ public struct LaunchAgentManager: Sendable {
                 message: "Cannot combine --no-start with explicit keepAlive=true on '\(service.id)'."
             )
         }
+        let spec = try preparePromoteCommitSpec(request: request)
+        if case let .dryRun(label, path, xml) = spec.outcomeOrContinue {
+            return .dryRun(label: label, plistPath: path, plistXML: xml)
+        }
+        try validateStateForPromote(
+            stateReport: request.stateReport,
+            takeover: options.takeover,
+            serviceId: service.id
+        )
+        let transition = try await preparePromoteTransition(
+            request: request,
+            label: spec.label,
+            plistURL: spec.plistURL,
+            plistData: spec.plistData
+        )
+        let commitSpec = PromoteCommitSpec(
+            service: service,
+            label: spec.label,
+            plistURL: spec.plistURL,
+            plistData: spec.plistData,
+            keepAlive: spec.keepAlive,
+            runAtLoad: spec.runAtLoad,
+            noStart: options.noStart,
+            transition: transition
+        )
+        return try commitPromoteTransaction(spec: commitSpec, serviceStore: serviceStore)
+    }
+
+    private struct PreparedPromote {
+        let label: String
+        let plistURL: URL
+        let plistData: Data
+        let keepAlive: Bool
+        let runAtLoad: Bool
+        let outcomeOrContinue: PromoteOutcome?
+    }
+
+    private func preparePromoteCommitSpec(request: PromoteRequest) throws -> PreparedPromote {
+        let service = request.service
+        let options = request.options
+        let config = request.config
         let label = resolveLabel(for: service, explicitLabel: options.explicitLabel, config: config)
         let plistURL = paths.userLaunchAgentsDir.appendingPathComponent("\(label).plist")
         try validatePromoteCollisions(label: label, plistURL: plistURL, snapshot: request.launchdSnapshot)
@@ -175,30 +220,25 @@ public struct LaunchAgentManager: Sendable {
             effectivePath: effPath,
             flags: (keepAlive: flag, runAtLoad: flag)
         )
-        if options.dryRun {
-            let xml = String(data: plistData, encoding: .utf8) ?? ""
-            return .dryRun(label: label, plistPath: plistURL.path, plistXML: xml)
-        }
-        try validateStateForPromote(stateReport: request.stateReport, takeover: options.takeover, serviceId: service.id)
-        try await stopExistingIfNeeded(request: request, label: label, plistURL: plistURL, plistData: plistData)
-        let spec = PromoteCommitSpec(
-            service: service,
+        let dry: PromoteOutcome? = options.dryRun
+            ? .dryRun(label: label, plistPath: plistURL.path, plistXML: String(data: plistData, encoding: .utf8) ?? "")
+            : nil
+        return PreparedPromote(
             label: label,
             plistURL: plistURL,
             plistData: plistData,
             keepAlive: flag,
             runAtLoad: flag,
-            noStart: options.noStart
+            outcomeOrContinue: dry
         )
-        return try commitPromoteTransaction(spec: spec, serviceStore: serviceStore)
     }
 
-    private func stopExistingIfNeeded(
+    private func preparePromoteTransition(
         request: PromoteRequest,
         label: String,
         plistURL: URL,
         plistData: Data
-    ) async throws {
+    ) async throws -> TransitionSnapshot {
         let running = request.stateReport.state == .runningManaged || request.stateReport.state == .runningExternal
         let transition = TransitionSnapshot(
             operationId: UUID().uuidString.lowercased(),
@@ -208,6 +248,7 @@ public struct LaunchAgentManager: Sendable {
             targetPlistPath: plistURL.path,
             originConfigDir: paths.configDir.path,
             previousService: request.service,
+            phase: .prepared,
             wasLoaded: false,
             wasRunning: running
         )
@@ -220,6 +261,7 @@ public struct LaunchAgentManager: Sendable {
                 config: request.config.termination
             )
         }
+        return transition
     }
 
     public func demote(
@@ -233,38 +275,36 @@ public struct LaunchAgentManager: Sendable {
             throw LoftError(code: .invalidArgs, message: "Service '\(service.id)' is already mode 'loft'.")
         }
         let label = service.launchd.label
-        let job = launchdSnapshot.jobsByLabel[label]
-        let wasLoaded = job != nil
-        let plistPath = service.launchd.plistPath ?? job?.plistPath
-        let plistData = plistPath.flatMap { try? Data(contentsOf: URL(fileURLWithPath: $0)) }
-        let snapshot = TransitionSnapshot(
-            operationId: UUID().uuidString.lowercased(),
-            direction: .demote,
-            serviceId: service.id,
-            targetLabel: label,
-            targetPlistPath: plistPath ?? "",
-            originConfigDir: paths.configDir.path,
-            previousService: service,
-            wasLoaded: wasLoaded,
-            wasRunning: job?.pid != nil,
-            previousPlistBase64: plistData?.base64EncodedString()
-        )
-        try AtomicFileWriter.write(
-            try JSONEncoder().encode(snapshot),
-            to: paths.transitionURL(for: service.id),
-            permissions: 0o600
-        )
-
+        let plistPath = service.launchd.plistPath ?? launchdSnapshot.jobsByLabel[label]?.plistPath
         var updated = service
         updated.mode = .loft
         updated.launchd.plistPath = nil
-        var plistResult: (archivedPath: String?, deleted: Bool) = (nil, false)
+        var snapshot = buildDemoteTransition(
+            service: service,
+            updated: updated,
+            label: label,
+            plistPath: plistPath,
+            snapshot: launchdSnapshot
+        )
+        try persistTransitionSnapshot(snapshot)
 
+        var plistResult = PlistDisposition(archivedPath: nil, deleted: false)
         try withServiceAndLaunchdLock(serviceId: service.id, label: label) {
-            if wasLoaded {
+            if snapshot.wasLoaded {
                 try runLaunchctl(["bootout", "gui/\(uid)/\(label)"], failurePrefix: "launchctl bootout")
+                snapshot = snapshot.advancing(phase: .bootedOut)
+                try? persistTransitionSnapshot(snapshot)
             }
-            try serviceStore.upsert(updated)
+            do {
+                try serviceStore.upsert(updated)
+            } catch {
+                if snapshot.wasLoaded, let plistPath, FileManager.default.fileExists(atPath: plistPath) {
+                    try? runLaunchctl(["bootstrap", "gui/\(uid)", plistPath], failurePrefix: "rollback bootstrap")
+                }
+                throw error
+            }
+            snapshot = snapshot.advancing(phase: .registryUpdated)
+            try? persistTransitionSnapshot(snapshot)
             plistResult = try archiveOrDeleteOwnedPlist(
                 service: service,
                 plistPath: plistPath,
@@ -272,8 +312,7 @@ public struct LaunchAgentManager: Sendable {
             )
         }
 
-        try? FileManager.default.removeItem(at: paths.transitionURL(for: service.id))
-        try? FileManager.default.removeItem(at: paths.launchdOwnerMarkerURL(forLabel: label))
+        clearTransitionArtifacts(serviceId: service.id, label: label)
         return DemoteOutcome(
             service: updated,
             archivedPlistPath: plistResult.archivedPath,
@@ -281,45 +320,28 @@ public struct LaunchAgentManager: Sendable {
         )
     }
 
-    public func reconcilePendingTransition(
-        serviceId: String,
-        serviceStore: ServiceStore
-    ) throws -> TransitionReconcileResult {
-        let url = paths.transitionURL(for: serviceId)
-        guard FileManager.default.fileExists(atPath: url.path) else { return .clean }
-        let snapshot = try JSONDecoder().decode(TransitionSnapshot.self, from: Data(contentsOf: url))
-
-        return try withServiceAndLaunchdLock(serviceId: serviceId, label: snapshot.targetLabel) {
-            if snapshot.direction == .demote {
-                let registry = try serviceStore.load()
-                if let current = registry.services.first(where: { $0.id == serviceId }),
-                   current.mode == .loft,
-                   snapshot.previousService.launchd.ownedByLoft,
-                   !snapshot.targetPlistPath.isEmpty,
-                   FileManager.default.fileExists(atPath: snapshot.targetPlistPath) {
-                    let src = URL(fileURLWithPath: snapshot.targetPlistPath)
-                    try FileManager.default.createDirectory(at: paths.archiveDir, withIntermediateDirectories: true)
-                    let dst = paths.archiveDir.appendingPathComponent(src.lastPathComponent)
-                    try? FileManager.default.removeItem(at: dst)
-                    try FileManager.default.moveItem(at: src, to: dst)
-                    try? FileManager.default.removeItem(at: url)
-                    return .recovered(
-                        serviceId: serviceId,
-                        message: "Archived leftover plist after interrupted demote."
-                    )
-                }
-            }
-            let markerURL = paths.launchdOwnerMarkerURL(forLabel: snapshot.targetLabel)
-            if FileManager.default.fileExists(atPath: markerURL.path),
-               let marker = try? JSONDecoder().decode(LaunchdOwnerMarker.self, from: Data(contentsOf: markerURL)),
-               marker.operationId != snapshot.operationId || marker.originConfigDir != paths.configDir.path {
-                return .partialRecovery(
-                    serviceId: serviceId,
-                    message: "Ownership marker conflict for '\(snapshot.targetLabel)'; manual inspection required."
-                )
-            }
-            try? FileManager.default.removeItem(at: url)
-            return .recovered(serviceId: serviceId, message: "Cleared stale transition snapshot for '\(serviceId)'.")
-        }
+    private func buildDemoteTransition(
+        service: ServiceDefinition,
+        updated: ServiceDefinition,
+        label: String,
+        plistPath: String?,
+        snapshot: LaunchdSnapshot
+    ) -> TransitionSnapshot {
+        let job = snapshot.jobsByLabel[label]
+        let plistData = plistPath.flatMap { try? Data(contentsOf: URL(fileURLWithPath: $0)) }
+        return TransitionSnapshot(
+            operationId: UUID().uuidString.lowercased(),
+            direction: .demote,
+            serviceId: service.id,
+            targetLabel: label,
+            targetPlistPath: plistPath ?? "",
+            originConfigDir: paths.configDir.path,
+            previousService: service,
+            targetService: updated,
+            phase: .prepared,
+            wasLoaded: snapshot.isLoaded(label: label),
+            wasRunning: job?.pid != nil,
+            previousPlistBase64: plistData?.base64EncodedString()
+        )
     }
 }

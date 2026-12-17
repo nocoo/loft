@@ -213,12 +213,31 @@ extension BuildContext {
         var ambiguous = Set<String>()
         let unmanagedTrees = trees.filter { matchManagedService(for: $0) == nil }
 
+        var treesByService: [String: [ProcessTree]] = [:]
+        var servicesByTree: [String: [ServiceDefinition]] = [:]
         for svc in services {
             let hits = unmanagedTrees.filter { ServiceMatcher.matchesExternal(tree: $0, definition: svc) }
+            treesByService[svc.id] = hits
+            for tree in hits {
+                servicesByTree[tree.id, default: []].append(svc)
+            }
+        }
+
+        for svc in services {
+            let hits = treesByService[svc.id] ?? []
             if hits.count > 1 {
                 ambiguous.insert(svc.id)
-            } else if hits.count == 1, let hit = hits.first, byTreeID[hit.id] == nil {
-                byTreeID[hit.id] = svc
+                continue
+            }
+            if hits.count == 1, let hit = hits.first {
+                let competing = servicesByTree[hit.id] ?? []
+                if competing.count == 1 {
+                    byTreeID[hit.id] = svc
+                } else {
+                    for competitor in competing {
+                        ambiguous.insert(competitor.id)
+                    }
+                }
             }
         }
         return ExternalMatchSummary(byTreeID: byTreeID, ambiguousServiceIDs: ambiguous)

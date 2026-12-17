@@ -13,6 +13,7 @@ public struct CLIRuntimeContext: Sendable {
     public let socketClient: any SocketRPCClient
     public let pathResolver: any ShellPathResolving
     public let clock: any ClockProviding
+    public let processOwner: String
     public let stdoutHandler: @Sendable (String) -> Void
 
     public init(
@@ -28,6 +29,7 @@ public struct CLIRuntimeContext: Sendable {
         socketClient: any SocketRPCClient,
         pathResolver: any ShellPathResolving,
         clock: any ClockProviding,
+        processOwner: String = "cli",
         stdoutHandler: @escaping @Sendable (String) -> Void = { Swift.print($0, terminator: "") }
     ) {
         self.paths = paths
@@ -42,10 +44,15 @@ public struct CLIRuntimeContext: Sendable {
         self.socketClient = socketClient
         self.pathResolver = pathResolver
         self.clock = clock
+        self.processOwner = processOwner
         self.stdoutHandler = stdoutHandler
     }
 
-    public static func live(paths: ConfigPaths) -> CLIRuntimeContext {
+    public static func live(
+        paths: ConfigPaths,
+        processOwner: String = "cli",
+        childWatcher: (any ChildProcessWatching)? = nil
+    ) -> CLIRuntimeContext {
         let clock = SystemClock()
         let launchdInspector = LaunchdInspector(launchAgentsDir: paths.userLaunchAgentsDir)
         let caddyClient = CaddyClient()
@@ -57,6 +64,12 @@ public struct CLIRuntimeContext: Sendable {
         )
         let pathResolver = ShellPathResolver()
         let terminator = SafeTerminator(paths: paths, clock: clock)
+        let runner = ManagedProcessRunner(
+            paths: paths,
+            pathResolver: pathResolver,
+            clock: clock,
+            childWatcher: childWatcher
+        )
         return CLIRuntimeContext(
             paths: paths,
             configStore: ConfigStore(paths: paths),
@@ -64,12 +77,13 @@ public struct CLIRuntimeContext: Sendable {
             scanCoordinator: scanCoordinator,
             launchdInspector: launchdInspector,
             terminator: terminator,
-            runner: ManagedProcessRunner(paths: paths, pathResolver: pathResolver, clock: clock),
+            runner: runner,
             launchAgentManager: LaunchAgentManager(paths: paths, pathResolver: pathResolver, terminator: terminator),
             caddyClient: caddyClient,
             socketClient: ControlSocketClient(paths: paths, clock: clock),
             pathResolver: pathResolver,
-            clock: clock
+            clock: clock,
+            processOwner: processOwner
         )
     }
 }

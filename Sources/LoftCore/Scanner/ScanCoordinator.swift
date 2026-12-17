@@ -28,6 +28,31 @@ public struct ScanSnapshot: Sendable, Codable, Equatable {
     }
 }
 
+public struct ScanRunOptions: Sendable, Equatable {
+    public var forceRefreshLaunchd: Bool
+    public var forceRefreshCaddy: Bool
+    public var isOnlineDaemon: Bool
+    public var expectedIntervalSec: Int?
+    public var waitIfInFlight: Bool
+    public var awaitExternalRefresh: Bool
+
+    public init(
+        forceRefreshLaunchd: Bool = false,
+        forceRefreshCaddy: Bool = false,
+        isOnlineDaemon: Bool = true,
+        expectedIntervalSec: Int? = nil,
+        waitIfInFlight: Bool = false,
+        awaitExternalRefresh: Bool = true
+    ) {
+        self.forceRefreshLaunchd = forceRefreshLaunchd
+        self.forceRefreshCaddy = forceRefreshCaddy
+        self.isOnlineDaemon = isOnlineDaemon
+        self.expectedIntervalSec = expectedIntervalSec
+        self.waitIfInFlight = waitIfInFlight
+        self.awaitExternalRefresh = awaitExternalRefresh
+    }
+}
+
 public protocol ClockProviding: Sendable {
     func nowUptimeNs() -> UInt64
     func nowDate() -> Date
@@ -53,10 +78,14 @@ public actor ScanCoordinator {
 
     private var generation = 0
     private var inFlight = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
     private var cachedLaunchd = LaunchdSnapshot(availability: .unavailable, jobsByPID: [:], jobsByLabel: [:])
     private var lastLaunchdRefreshNs: UInt64 = 0
+    private var launchdRefreshInFlight = false
     private var cachedCaddy = CaddyStatus()
     private var lastCaddyRefreshNs: UInt64 = 0
+    private var caddyRefreshInFlight = false
+    private var lastAlerts: [AlertItem] = []
 
     public init(
         processScanner: any ProcessSnapshotProvider = DarwinProcessScanner(),
@@ -72,21 +101,52 @@ public actor ScanCoordinator {
         self.clock = clock
     }
 
+    public func currentHistorySnapshot() -> DaemonHistorySnapshot {
+        alertEvaluator.historySnapshot(nowNs: clock.nowUptimeNs(), nowDate: clock.nowDate(), lastAlerts: lastAlerts)
+    }
+
     public func runOnce(
         config: LoftConfig,
         services: [ServiceDefinition],
         pidStates: [String: RuntimePidState],
-        forceRefreshLaunchd: Bool = false,
-        forceRefreshCaddy: Bool = false,
-        isOnlineDaemon: Bool = true
+        options: ScanRunOptions = ScanRunOptions()
     ) async -> ScanSnapshot? {
-        guard !inFlight else { return nil }
-        inFlight = true
-        defer { inFlight = false }
+        guard await acquireSlot(waitIfInFlight: options.waitIfInFlight) else { return nil }
+        defer { releaseSlot() }
+        return await executeScan(config: config, services: services, pidStates: pidStates, options: options)
+    }
 
+    private func acquireSlot(waitIfInFlight: Bool) async -> Bool {
+        if inFlight {
+            guard waitIfInFlight else { return false }
+            while inFlight {
+                await withCheckedContinuation { continuation in waiters.append(continuation) }
+            }
+        }
+        inFlight = true
+        return true
+    }
+
+    private func releaseSlot() {
+        inFlight = false
+        if !waiters.isEmpty {
+            waiters.removeFirst().resume()
+        }
+    }
+
+    private func executeScan(
+        config: LoftConfig,
+        services: [ServiceDefinition],
+        pidStates: [String: RuntimePidState],
+        options: ScanRunOptions
+    ) async -> ScanSnapshot {
         generation += 1
         let nowNs = clock.nowUptimeNs()
-        refreshLaunchdIfNeeded(force: forceRefreshLaunchd, nowNs: nowNs)
+        refreshLaunchdIfNeeded(
+            force: options.forceRefreshLaunchd,
+            awaitRefresh: options.awaitExternalRefresh || options.forceRefreshLaunchd,
+            nowNs: nowNs
+        )
 
         let managedPIDs = Set(pidStates.values.compactMap { $0.state == .running ? $0.pid : nil })
         let launchdPIDs = Set(cachedLaunchd.jobsByPID.keys)
@@ -100,11 +160,11 @@ public actor ScanCoordinator {
             boundaryHints: hints
         )
 
-        let caddyPorts = Self.caddyListeningPorts(in: rawScan.processes)
         await refreshCaddyIfNeeded(
             config: config.caddy,
-            caddyPorts: caddyPorts,
-            force: forceRefreshCaddy,
+            caddyPorts: Self.caddyListeningPorts(in: rawScan.processes),
+            force: options.forceRefreshCaddy,
+            awaitRefresh: options.awaitExternalRefresh || options.forceRefreshCaddy,
             nowNs: nowNs
         )
 
@@ -115,7 +175,14 @@ public actor ScanCoordinator {
             pidStates: pidStates,
             caddyRoutes: cachedCaddy.routes
         )
-        let alerts = evaluateAlerts(groups: groups, config: config, nowNs: nowNs, isOnline: isOnlineDaemon)
+        let alerts = evaluateAlerts(
+            groups: groups,
+            config: config,
+            nowNs: nowNs,
+            isOnline: options.isOnlineDaemon,
+            expectedIntervalSec: options.expectedIntervalSec ?? config.scan.foregroundIntervalSec
+        )
+        lastAlerts = alerts
         return ScanSnapshot(
             generation: generation,
             capturedAt: clock.nowDate(),
@@ -127,26 +194,66 @@ public actor ScanCoordinator {
         )
     }
 
-    private func refreshLaunchdIfNeeded(force: Bool, nowNs: UInt64) {
-        if force || lastLaunchdRefreshNs == 0 || (nowNs - lastLaunchdRefreshNs) > 10_000_000_000 {
-            cachedLaunchd = launchdInspector.refresh(queryPrintForRunning: true)
+    private func refreshLaunchdIfNeeded(force: Bool, awaitRefresh: Bool, nowNs: UInt64) {
+        let initialLoad = lastLaunchdRefreshNs == 0
+        let stale = initialLoad || (nowNs - lastLaunchdRefreshNs) > 10_000_000_000
+        guard force || stale else { return }
+        if awaitRefresh || initialLoad {
+            cachedLaunchd = launchdInspector.refresh(queryPrintForRunning: force)
             lastLaunchdRefreshNs = nowNs
+            return
+        }
+        guard !launchdRefreshInFlight else { return }
+        launchdRefreshInFlight = true
+        let inspector = launchdInspector
+        Task.detached(priority: .utility) { [weak self] in
+            let snap = inspector.refresh(queryPrintForRunning: false)
+            await self?.finishBackgroundLaunchdRefresh(snap, refreshedAtNs: nowNs)
         }
     }
 
-    private func refreshCaddyIfNeeded(config: CaddyConfig, caddyPorts: Set<Int>, force: Bool, nowNs: UInt64) async {
+    private func finishBackgroundLaunchdRefresh(_ snap: LaunchdSnapshot, refreshedAtNs: UInt64) {
+        cachedLaunchd = snap
+        lastLaunchdRefreshNs = refreshedAtNs
+        launchdRefreshInFlight = false
+    }
+
+    private func refreshCaddyIfNeeded(
+        config: CaddyConfig,
+        caddyPorts: Set<Int>,
+        force: Bool,
+        awaitRefresh: Bool,
+        nowNs: UInt64
+    ) async {
         let refreshNs = UInt64(config.routeRefreshSec) * 1_000_000_000
-        if force || lastCaddyRefreshNs == 0 || (nowNs - lastCaddyRefreshNs) > refreshNs {
+        let stale = lastCaddyRefreshNs == 0 || (nowNs - lastCaddyRefreshNs) > refreshNs
+        guard force || stale else { return }
+        if awaitRefresh {
             cachedCaddy = await caddyClient.fetchStatus(config: config, caddyListeningPorts: caddyPorts)
             lastCaddyRefreshNs = nowNs
+            return
         }
+        guard !caddyRefreshInFlight else { return }
+        caddyRefreshInFlight = true
+        let client = caddyClient
+        Task.detached(priority: .utility) { [weak self] in
+            let status = await client.fetchStatus(config: config, caddyListeningPorts: caddyPorts)
+            await self?.finishBackgroundCaddyRefresh(status, refreshedAtNs: nowNs)
+        }
+    }
+
+    private func finishBackgroundCaddyRefresh(_ status: CaddyStatus, refreshedAtNs: UInt64) {
+        cachedCaddy = status
+        lastCaddyRefreshNs = refreshedAtNs
+        caddyRefreshInFlight = false
     }
 
     private func evaluateAlerts(
         groups: [ServiceGroup],
         config: LoftConfig,
         nowNs: UInt64,
-        isOnline: Bool
+        isOnline: Bool,
+        expectedIntervalSec: Int
     ) -> [AlertItem] {
         if isOnline {
             return alertEvaluator.evaluateOnline(
@@ -154,7 +261,7 @@ public actor ScanCoordinator {
                 caddyStatus: cachedCaddy,
                 config: config.alerts,
                 nowNs: nowNs,
-                expectedIntervalSec: config.scan.foregroundIntervalSec
+                expectedIntervalSec: expectedIntervalSec
             )
         }
         return AlertEvaluator.evaluateColdSnapshot(

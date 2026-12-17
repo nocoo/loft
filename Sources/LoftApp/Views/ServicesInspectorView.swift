@@ -136,10 +136,9 @@ struct ServicesInspectorView: View {
             command: args,
             expectedPorts: ports
         )
-        if let paths = try? ConfigPaths.resolve() {
-            try? ServiceStore(paths: paths).upsert(svc)
-            Task { await viewModel.refreshNow() }
+        Task {
+            let ok = await viewModel.createService(svc)
+            if ok { showAddSheet = false }
         }
-        showAddSheet = false
     }
 }

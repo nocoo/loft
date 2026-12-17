@@ -55,4 +55,53 @@ final class StorageAndSocketIntegrationTests: XCTestCase {
         XCTAssertTrue(lines.contains("boot-ok"))
         XCTAssertEqual(Darwin.kill(pid, SIGTERM), 0)
     }
+
+    private final class CrashBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var items: [String] = []
+
+        func append(_ value: String) {
+            lock.lock()
+            items.append(value)
+            lock.unlock()
+        }
+
+        func count() -> Int {
+            lock.lock()
+            let total = items.count
+            lock.unlock()
+            return total
+        }
+    }
+
+    func testAppChildReaperClearsPidStateAndFiresCrashCallback() async throws {
+        let paths = try ConfigPaths.resolve(cliConfigDir: tmpDir.path, environment: [:], homeDirectory: "/Users/tester")
+        let crashedBox = CrashBox()
+        let reaper = AppChildReaper { svc, status in
+            crashedBox.append("\(svc.id):\(status)")
+        }
+        let runner = ManagedProcessRunner(paths: paths, childWatcher: reaper)
+        let svc = ServiceDefinition(
+            id: "fastfail",
+            name: "FastFail",
+            mode: .loft,
+            cwd: tmpDir.path,
+            command: ["/bin/sh", "-c", "exit 7"]
+        )
+        let state = try runner.start(service: svc, config: .default, owner: "app")
+        XCTAssertEqual(state.owner, "app")
+
+        let deadline = Date().addingTimeInterval(3)
+        var reaped = false
+        while Date() < deadline {
+            let crashCount = crashedBox.count()
+            let pidState = try? runner.readPidState(serviceId: "fastfail")
+            if pidState == nil && crashCount == 1 {
+                reaped = true
+                break
+            }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertTrue(reaped, "Expected AppChildReaper to reap exiting child and fire callback")
+    }
 }

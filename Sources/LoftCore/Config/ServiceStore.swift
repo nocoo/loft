@@ -25,6 +25,22 @@ public struct ServiceStore: Sendable {
         }
     }
 
+    public func create(_ service: ServiceDefinition) throws {
+        try validateService(service)
+        try FileLock.withLock(at: paths.registryLockURL) {
+            var registry = try loadUnlocked()
+            guard !registry.services.contains(where: { $0.id == service.id }) else {
+                throw LoftError(
+                    code: .invalidArgs,
+                    message: "Service '\(service.id)' already exists."
+                )
+            }
+            registry.services.append(service)
+            registry.services.sort { $0.id < $1.id }
+            try writeUnlocked(registry)
+        }
+    }
+
     public func upsert(_ service: ServiceDefinition) throws {
         try validateService(service)
         try FileLock.withLock(at: paths.registryLockURL) {

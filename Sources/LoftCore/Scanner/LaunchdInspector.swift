@@ -9,6 +9,7 @@ public enum LaunchdAvailability: String, Sendable, Codable, Equatable {
 public struct LaunchdJobInfo: Sendable, Codable, Equatable {
     public let label: String
     public let pid: Int32?
+    public let isLoaded: Bool
     public let plistPath: String?
     public let workingDirectory: String?
     public let programArguments: [String]
@@ -21,6 +22,7 @@ public struct LaunchdJobInfo: Sendable, Codable, Equatable {
     public init(
         label: String,
         pid: Int32? = nil,
+        isLoaded: Bool = false,
         plistPath: String? = nil,
         workingDirectory: String? = nil,
         programArguments: [String] = [],
@@ -32,6 +34,7 @@ public struct LaunchdJobInfo: Sendable, Codable, Equatable {
     ) {
         self.label = label
         self.pid = pid
+        self.isLoaded = isLoaded
         self.plistPath = plistPath
         self.workingDirectory = workingDirectory
         self.programArguments = programArguments
@@ -59,6 +62,10 @@ public struct LaunchdSnapshot: Sendable, Equatable {
         self.jobsByPID = jobsByPID
         self.jobsByLabel = jobsByLabel
         self.updatedAt = updatedAt
+    }
+
+    public func isLoaded(label: String) -> Bool {
+        jobsByLabel[label]?.isLoaded == true
     }
 }
 
@@ -118,7 +125,9 @@ public struct SystemLaunchctlExecutor: LaunchctlExecuting {
             _ = exited.wait(timeout: .now() + 0.5)
             return .failure(LoftError(code: .runtimeError, message: "launchctl timed out"))
         }
-        _ = drained.wait(timeout: .now() + 1.0)
+        guard drained.wait(timeout: .now() + 1.0) == .success else {
+            return .failure(LoftError(code: .runtimeError, message: "launchctl output drain timed out"))
+        }
         return .success(CommandOutput(
             exitCode: proc.terminationStatus,
             stdout: String(data: outBox.data, encoding: .utf8) ?? "",
@@ -172,7 +181,8 @@ public final class LaunchdInspector: @unchecked Sendable {
             var existing = byLabel[row.label]
             var keepAlive = existing?.hasKeepAlive ?? false
             var runAtLoad = existing?.hasRunAtLoad ?? false
-            if queryPrintForRunning, row.pid != nil, !row.isApplicationGUI {
+            let needsPrint = existing == nil || (!keepAlive && !runAtLoad)
+            if queryPrintForRunning, row.pid != nil, !row.isApplicationGUI, needsPrint {
                 if case let .success(printOut) = executor.run(
                     arguments: ["print", "gui/\(uid)/\(row.label)"],
                     timeoutSec: 1.0
@@ -185,6 +195,7 @@ public final class LaunchdInspector: @unchecked Sendable {
             let merged = LaunchdJobInfo(
                 label: row.label,
                 pid: row.pid,
+                isLoaded: true,
                 plistPath: existing?.plistPath,
                 workingDirectory: existing?.workingDirectory,
                 programArguments: existing?.programArguments ?? [],

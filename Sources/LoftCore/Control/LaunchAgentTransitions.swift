@@ -7,6 +7,15 @@ public enum TransitionDirection: String, Sendable, Codable, Equatable {
     case demote
 }
 
+public enum TransitionPhase: String, Sendable, Codable, Equatable {
+    case prepared
+    case stoppingOld
+    case plistWritten
+    case bootstrapped
+    case bootedOut
+    case registryUpdated
+}
+
 public struct TransitionSnapshot: Sendable, Codable, Equatable {
     public let operationId: String
     public let direction: TransitionDirection
@@ -15,6 +24,8 @@ public struct TransitionSnapshot: Sendable, Codable, Equatable {
     public let targetPlistPath: String
     public let originConfigDir: String
     public let previousService: ServiceDefinition
+    public let targetService: ServiceDefinition?
+    public let phase: TransitionPhase
     public let wasLoaded: Bool
     public let wasRunning: Bool
     public let previousPlistBase64: String?
@@ -31,6 +42,8 @@ public struct TransitionSnapshot: Sendable, Codable, Equatable {
         targetPlistPath: String,
         originConfigDir: String,
         previousService: ServiceDefinition,
+        targetService: ServiceDefinition? = nil,
+        phase: TransitionPhase = .prepared,
         wasLoaded: Bool,
         wasRunning: Bool,
         previousPlistBase64: String? = nil,
@@ -46,6 +59,8 @@ public struct TransitionSnapshot: Sendable, Codable, Equatable {
         self.targetPlistPath = targetPlistPath
         self.originConfigDir = originConfigDir
         self.previousService = previousService
+        self.targetService = targetService
+        self.phase = phase
         self.wasLoaded = wasLoaded
         self.wasRunning = wasRunning
         self.previousPlistBase64 = previousPlistBase64
@@ -53,6 +68,34 @@ public struct TransitionSnapshot: Sendable, Codable, Equatable {
         self.bootstrapAttempted = bootstrapAttempted
         self.survivingPIDs = survivingPIDs
         self.forceTokenId = forceTokenId
+    }
+
+    func advancing(
+        phase: TransitionPhase,
+        targetService: ServiceDefinition? = nil,
+        plistWritten: Bool? = nil,
+        bootstrapAttempted: Bool? = nil,
+        survivingPIDs: [Int32]? = nil,
+        forceTokenId: String? = nil
+    ) -> TransitionSnapshot {
+        TransitionSnapshot(
+            operationId: operationId,
+            direction: direction,
+            serviceId: serviceId,
+            targetLabel: targetLabel,
+            targetPlistPath: targetPlistPath,
+            originConfigDir: originConfigDir,
+            previousService: previousService,
+            targetService: targetService ?? self.targetService,
+            phase: phase,
+            wasLoaded: wasLoaded,
+            wasRunning: wasRunning,
+            previousPlistBase64: previousPlistBase64,
+            plistWritten: plistWritten ?? self.plistWritten,
+            bootstrapAttempted: bootstrapAttempted ?? self.bootstrapAttempted,
+            survivingPIDs: survivingPIDs ?? self.survivingPIDs,
+            forceTokenId: forceTokenId ?? self.forceTokenId
+        )
     }
 }
 
@@ -125,6 +168,12 @@ struct PromoteCommitSpec {
     let keepAlive: Bool
     let runAtLoad: Bool
     let noStart: Bool
+    let transition: TransitionSnapshot
+}
+
+struct PlistDisposition {
+    let archivedPath: String?
+    let deleted: Bool
 }
 
 extension LaunchAgentManager {
@@ -155,8 +204,16 @@ extension LaunchAgentManager {
         }
     }
 
+    func persistTransitionSnapshot(_ snapshot: TransitionSnapshot) throws {
+        try AtomicFileWriter.write(
+            try JSONEncoder().encode(snapshot),
+            to: paths.transitionURL(for: snapshot.serviceId),
+            permissions: 0o600
+        )
+    }
+
     func writeTransitionAndOwnerMarker(transition: TransitionSnapshot, plistData: Data) throws {
-        let digest = SHA256.hash(data: plistData).map { String(format: "%02x", $0) }.joined()
+        let digest = sha256Hex(plistData)
         let marker = LaunchdOwnerMarker(
             operationId: transition.operationId,
             serviceId: transition.serviceId,
@@ -165,11 +222,7 @@ extension LaunchAgentManager {
             targetPlistPath: transition.targetPlistPath,
             plistSHA256: digest
         )
-        try AtomicFileWriter.write(
-            try JSONEncoder().encode(transition),
-            to: paths.transitionURL(for: transition.serviceId),
-            permissions: 0o600
-        )
+        try persistTransitionSnapshot(transition)
         try AtomicFileWriter.write(
             try JSONEncoder().encode(marker),
             to: paths.launchdOwnerMarkerURL(forLabel: transition.targetLabel),
@@ -183,6 +236,8 @@ extension LaunchAgentManager {
         transition: TransitionSnapshot,
         config: TerminationConfig
     ) async throws {
+        let stoppingTx = transition.advancing(phase: .stoppingOld)
+        try persistTransitionSnapshot(stoppingTx)
         let dummy = ServiceGroup(projectKey: service.id, section: .services, title: service.name, isOwnProject: true)
         let outcome = try await terminator.stop(
             group: dummy,
@@ -200,24 +255,12 @@ extension LaunchAgentManager {
                 message: "Port \(port) reassigned to pid(s) \(ownerPIDs) during promote stop."
             )
         case let .gracefulTimeout(token, survivingPIDs):
-            let updated = TransitionSnapshot(
-                operationId: transition.operationId,
-                direction: .promote,
-                serviceId: transition.serviceId,
-                targetLabel: transition.targetLabel,
-                targetPlistPath: transition.targetPlistPath,
-                originConfigDir: transition.originConfigDir,
-                previousService: transition.previousService,
-                wasLoaded: false,
-                wasRunning: true,
+            let updated = stoppingTx.advancing(
+                phase: .stoppingOld,
                 survivingPIDs: survivingPIDs,
                 forceTokenId: token.tokenId
             )
-            try AtomicFileWriter.write(
-                try JSONEncoder().encode(updated),
-                to: paths.transitionURL(for: service.id),
-                permissions: 0o600
-            )
+            try persistTransitionSnapshot(updated)
             throw LoftError(
                 code: .gracefulTimeout,
                 message: "Graceful stop timed out (forceToken=\(token.tokenId), surviving=\(survivingPIDs))."
@@ -235,43 +278,98 @@ extension LaunchAgentManager {
             keepAlive: spec.keepAlive,
             runAtLoad: spec.runAtLoad
         )
+        let plistDigest = sha256Hex(spec.plistData)
         try withServiceAndLaunchdLock(serviceId: spec.service.id, label: spec.label) {
             try writeExclusivePlist(spec.plistData, to: spec.plistURL)
-            if !spec.noStart {
-                try runLaunchctl(["bootstrap", "gui/\(uid)", spec.plistURL.path], failurePrefix: "launchctl bootstrap")
-                let listOut = executor.run(arguments: ["list"], timeoutSec: 2.0)
-                if case let .success(res) = listOut, res.exitCode == 0 {
-                    let parsed = LaunchdInspector.parseLaunchctlListAll(res.stdout)
-                    if parsed.first(where: { $0.label == spec.label })?.pid == nil {
-                        try runLaunchctl(
-                            ["kickstart", "gui/\(uid)/\(spec.label)"],
-                            failurePrefix: "launchctl kickstart"
-                        )
-                    }
+            var currentTx = spec.transition.advancing(
+                phase: .plistWritten,
+                targetService: updated,
+                plistWritten: true
+            )
+            try? persistTransitionSnapshot(currentTx)
+            do {
+                if !spec.noStart {
+                    currentTx = currentTx.advancing(phase: .bootstrapped, bootstrapAttempted: true)
+                    try? persistTransitionSnapshot(currentTx)
+                    try runLaunchctl(
+                        ["bootstrap", "gui/\(uid)", spec.plistURL.path],
+                        failurePrefix: "launchctl bootstrap"
+                    )
+                    kickstartIfStoppedAfterBootstrap(label: spec.label)
                 }
+                try serviceStore.upsert(updated)
+            } catch {
+                let rolledBack = attemptPromoteRollback(
+                    spec: spec,
+                    bootstrapped: currentTx.bootstrapAttempted,
+                    expectedSHA256: plistDigest
+                )
+                if rolledBack {
+                    clearTransitionArtifacts(serviceId: spec.service.id, label: spec.label)
+                }
+                throw error
             }
-            try serviceStore.upsert(updated)
         }
-        try? FileManager.default.removeItem(at: paths.transitionURL(for: spec.service.id))
-        try? FileManager.default.removeItem(at: paths.launchdOwnerMarkerURL(forLabel: spec.label))
+        clearTransitionArtifacts(serviceId: spec.service.id, label: spec.label)
         return .promoted(service: updated, label: spec.label, plistPath: spec.plistURL.path, started: !spec.noStart)
+    }
+
+    private func kickstartIfStoppedAfterBootstrap(label: String) {
+        let listOut = executor.run(arguments: ["list"], timeoutSec: 2.0)
+        if case let .success(res) = listOut, res.exitCode == 0 {
+            let parsed = LaunchdInspector.parseLaunchctlListAll(res.stdout)
+            if parsed.first(where: { $0.label == label })?.pid == nil {
+                try? runLaunchctl(["kickstart", "gui/\(uid)/\(label)"], failurePrefix: "launchctl kickstart")
+            }
+        }
+    }
+
+    private func attemptPromoteRollback(spec: PromoteCommitSpec, bootstrapped: Bool, expectedSHA256: String) -> Bool {
+        var clean = true
+        if bootstrapped {
+            let bootoutRes = executor.run(arguments: ["bootout", "gui/\(uid)/\(spec.label)"], timeoutSec: 5.0)
+            if case let .success(out) = bootoutRes, out.exitCode != 0 {
+                let listRes = executor.run(arguments: ["list"], timeoutSec: 2.0)
+                if case let .success(list) = listRes,
+                   LaunchdInspector.parseLaunchctlListAll(list.stdout).contains(where: { $0.label == spec.label }) {
+                    clean = false
+                }
+            } else if case .failure = bootoutRes {
+                clean = false
+            }
+        }
+        if FileManager.default.fileExists(atPath: spec.plistURL.path),
+           let diskData = try? Data(contentsOf: spec.plistURL),
+           sha256Hex(diskData) == expectedSHA256 {
+            do {
+                try FileManager.default.removeItem(at: spec.plistURL)
+            } catch {
+                clean = false
+            }
+        }
+        return clean
+    }
+
+    func clearTransitionArtifacts(serviceId: String, label: String) {
+        try? FileManager.default.removeItem(at: paths.transitionURL(for: serviceId))
+        try? FileManager.default.removeItem(at: paths.launchdOwnerMarkerURL(forLabel: label))
     }
 
     func archiveOrDeleteOwnedPlist(
         service: ServiceDefinition,
         plistPath: String?,
         deletePlist: Bool
-    ) throws -> (archivedPath: String?, deleted: Bool) {
+    ) throws -> PlistDisposition {
         guard service.launchd.ownedByLoft, let plistPath, !plistPath.isEmpty else {
-            return (nil, false)
+            return PlistDisposition(archivedPath: nil, deleted: false)
         }
         let srcURL = URL(fileURLWithPath: plistPath)
         guard FileManager.default.fileExists(atPath: srcURL.path) else {
-            return (nil, false)
+            return PlistDisposition(archivedPath: nil, deleted: false)
         }
         if deletePlist {
             try FileManager.default.removeItem(at: srcURL)
-            return (nil, true)
+            return PlistDisposition(archivedPath: nil, deleted: true)
         }
         try FileManager.default.createDirectory(at: paths.archiveDir, withIntermediateDirectories: true)
         let archiveURL = paths.archiveDir.appendingPathComponent(srcURL.lastPathComponent)
@@ -279,7 +377,7 @@ extension LaunchAgentManager {
             try FileManager.default.removeItem(at: archiveURL)
         }
         try FileManager.default.moveItem(at: srcURL, to: archiveURL)
-        return (archiveURL.path, false)
+        return PlistDisposition(archivedPath: archiveURL.path, deleted: false)
     }
 
     func writeExclusivePlist(_ data: Data, to url: URL) throws {
@@ -327,5 +425,9 @@ extension LaunchAgentManager {
         case let .failure(err):
             throw err
         }
+    }
+
+    func sha256Hex(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 }

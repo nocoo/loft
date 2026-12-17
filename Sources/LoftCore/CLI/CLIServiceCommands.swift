@@ -84,7 +84,7 @@ extension CLIApplication {
         json: Bool,
         context: CLIRuntimeContext
     ) async throws -> CLIExecutionResult {
-        _ = try context.launchAgentManager.reconcilePendingTransition(serviceId: id, serviceStore: context.serviceStore)
+        try context.launchAgentManager.reconcileOrThrow(serviceId: id, serviceStore: context.serviceStore)
         let info = try await resolveServiceAndState(id: id, context: context)
         switch info.report.state {
         case .runningManaged:
@@ -116,7 +116,7 @@ extension CLIApplication {
             return CLIExecutionResult(exitCode: 0, stdout: out)
         }
 
-        let pidState = try context.runner.start(service: info.service, config: info.config, owner: "cli")
+        let pidState = try context.runner.start(service: info.service, config: info.config, owner: context.processOwner)
         let out = json
             ? CLIJSON.encodeEnvelope(command: "start", data: pidState, date: context.clock.nowDate())
             : "Started '\(id)' (pid \(pidState.pid ?? 0)).\n"
@@ -129,8 +129,11 @@ extension CLIApplication {
         json: Bool,
         context: CLIRuntimeContext
     ) async throws -> CLIExecutionResult {
-        _ = try context.launchAgentManager.reconcilePendingTransition(serviceId: id, serviceStore: context.serviceStore)
+        try context.launchAgentManager.reconcileOrThrow(serviceId: id, serviceStore: context.serviceStore)
         let info = try await resolveServiceAndState(id: id, context: context)
+        if info.report.state == .portConflict {
+            throw LoftError(code: .portConflict, message: info.report.detail ?? "Expected port conflict.")
+        }
         if info.report.state == .runningExternal && !takeover {
             throw LoftError(
                 code: .invalidArgs,
@@ -153,7 +156,7 @@ extension CLIApplication {
         if !info.report.matchedTrees.isEmpty {
             try await stopMatchedExternal(info.service, report: info.report, config: info.config, context: context)
         }
-        let started = try context.runner.start(service: info.service, config: info.config, owner: "cli")
+        let started = try context.runner.start(service: info.service, config: info.config, owner: context.processOwner)
         let out = json
             ? CLIJSON.encodeEnvelope(command: "restart", data: started, date: context.clock.nowDate())
             : "Restarted '\(id)' (pid \(started.pid ?? 0)).\n"
@@ -214,7 +217,7 @@ extension CLIApplication {
             command: cmd,
             expectedPorts: ports
         )
-        try context.serviceStore.upsert(saved)
+        try context.serviceStore.create(saved)
         if opts.mode == .launchd && opts.takeover {
             var promOpts = PromoteCommandOptions(id: opts.id)
             promOpts.takeover = true
@@ -233,7 +236,13 @@ extension CLIApplication {
     ) async throws -> CLIExecutionResult {
         let config = try context.configStore.load()
         let label = opts.label ?? "\(config.ownership.defaultLaunchdPrefix)\(opts.id)"
-        var service = ServiceDefinition(
+        let launchdCfg = LaunchdConfig(
+            label: label,
+            ownedByLoft: true,
+            keepAlive: false,
+            runAtLoad: false
+        )
+        let service = ServiceDefinition(
             id: opts.id,
             name: opts.name ?? opts.id,
             mode: .loft,
@@ -241,16 +250,16 @@ extension CLIApplication {
             command: opts.command,
             env: opts.env,
             expectedPorts: opts.ports,
-            url: opts.url
+            url: opts.url,
+            launchd: launchdCfg
         )
-        try context.serviceStore.upsert(service)
+        try context.serviceStore.create(service)
         if opts.mode == .launchd {
             var prom = PromoteCommandOptions(id: opts.id)
             prom.explicitLabel = label
             prom.noStart = true
             return try await runPromote(prom, json: json, context: context)
         }
-        service.launchd.label = label
         let out = json
             ? CLIJSON.encodeEnvelope(command: "add", data: service, date: context.clock.nowDate())
             : "Added service '\(service.id)'.\n"
@@ -286,6 +295,7 @@ extension CLIApplication {
         json: Bool,
         context: CLIRuntimeContext
     ) async throws -> CLIExecutionResult {
+        try context.launchAgentManager.reconcileOrThrow(serviceId: opts.id, serviceStore: context.serviceStore)
         let info = try await resolveServiceAndState(id: opts.id, context: context)
         let promOpts = PromoteOptions(
             explicitLabel: opts.explicitLabel,
@@ -325,6 +335,7 @@ extension CLIApplication {
         json: Bool,
         context: CLIRuntimeContext
     ) async throws -> CLIExecutionResult {
+        try context.launchAgentManager.reconcileOrThrow(serviceId: id, serviceStore: context.serviceStore)
         let info = try await resolveServiceAndState(id: id, context: context)
         let outcome = try context.launchAgentManager.demote(
             service: info.service,
@@ -368,18 +379,20 @@ extension CLIApplication {
             return CLIExecutionResult(exitCode: 0, stdout: out)
         }
 
-        let maxPoll = followIterations ?? 60
         for line in initial.lines {
             emitFollowLine(line, json: json, context: context)
         }
-        var offset = initial.nextOffset
-        for _ in 0..<maxPoll {
-            try await context.clock.sleep(nanoseconds: 250_000_000)
-            if let chunk = readNewLines(at: logURL, fromOffset: &offset) {
-                for line in chunk {
-                    emitFollowLine(line, json: json, context: context)
-                }
+        var follower = LogFollower(url: logURL, initialOffset: initial.nextOffset)
+        var completedIterations = 0
+        while !Task.isCancelled {
+            if let limit = followIterations, completedIterations >= limit {
+                break
             }
+            try await context.clock.sleep(nanoseconds: 250_000_000)
+            for line in follower.pollNewLines(at: logURL) {
+                emitFollowLine(line, json: json, context: context)
+            }
+            completedIterations += 1
         }
         if json {
             let endFrame = LogFrameEvent(event: "end", ts: context.clock.nowDate(), message: "eof")
@@ -401,16 +414,5 @@ extension CLIApplication {
         } else {
             context.stdoutHandler(line + "\n")
         }
-    }
-
-    private static func readNewLines(at url: URL, fromOffset offset: inout UInt64) -> [String]? {
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
-        defer { try? handle.close() }
-        guard let end = try? handle.seekToEnd(), end > offset else { return nil }
-        try? handle.seek(toOffset: offset)
-        let data = handle.readDataToEndOfFile()
-        offset = end
-        guard let text = String(data: data, encoding: .utf8), !text.isEmpty else { return nil }
-        return text.components(separatedBy: .newlines).filter { !$0.isEmpty }
     }
 }

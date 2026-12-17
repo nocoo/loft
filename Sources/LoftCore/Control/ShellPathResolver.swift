@@ -40,7 +40,7 @@ public struct SystemShellExecutor: ShellExecuting {
             _ = exited.wait(timeout: .now() + 0.5)
             return nil
         }
-        _ = drained.wait(timeout: .now() + 1.0)
+        guard drained.wait(timeout: .now() + 1.0) == .success else { return nil }
         guard process.terminationStatus == 0 else { return nil }
         let raw = String(data: box.data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
         return (raw?.isEmpty == false) ? raw : nil

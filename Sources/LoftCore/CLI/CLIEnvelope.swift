@@ -58,6 +58,12 @@ public enum CLIJSON {
         return encoder
     }
 
+    public static func makeDecoder() -> JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
+    }
+
     public static func encodeEnvelope<T: Encodable>(
         command: String,
         data: T,

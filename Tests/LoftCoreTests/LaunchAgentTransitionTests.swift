@@ -77,7 +77,7 @@ final class LaunchAgentTransitionTests: XCTestCase {
         XCTAssertTrue(exec.calls.contains(["bootstrap", "gui/501", "/tmp/d.plist"]))
         XCTAssertTrue(exec.calls.contains(["kickstart", "gui/501/com.loft.demo"]))
 
-        let job = LaunchdJobInfo(label: "com.loft.demo", pid: 777, plistPath: "/tmp/d.plist")
+        let job = LaunchdJobInfo(label: "com.loft.demo", pid: 777, isLoaded: true, plistPath: "/tmp/d.plist")
         let loaded = LaunchdSnapshot(
             availability: .available,
             jobsByPID: [777: job],
@@ -171,7 +171,7 @@ final class LaunchAgentTransitionTests: XCTestCase {
             command: ["bun"],
             launchd: LaunchdConfig(label: "com.ext.demo", plistPath: plistURL.path, ownedByLoft: false)
         )
-        let job = LaunchdJobInfo(label: "com.ext.demo", pid: 901, plistPath: plistURL.path)
+        let job = LaunchdJobInfo(label: "com.ext.demo", pid: 901, isLoaded: true, plistPath: plistURL.path)
         let snap = LaunchdSnapshot(availability: .available, jobsByPID: [901: job], jobsByLabel: ["com.ext.demo": job])
         let out = try manager.demote(service: extSvc, deletePlist: true, launchdSnapshot: snap, serviceStore: store)
         XCTAssertFalse(out.deletedPlist)
@@ -225,10 +225,11 @@ final class LaunchAgentTransitionTests: XCTestCase {
             expectedPorts: [8088],
             launchd: LaunchdConfig(label: "com.ld", plistPath: "/tmp/a.plist")
         )
+        let mismatchJob = LaunchdJobInfo(label: "com.ld", pid: 10, isLoaded: true, plistPath: "/tmp/b.plist")
         let mismatchSnap = LaunchdSnapshot(
             availability: .available,
-            jobsByPID: [10: LaunchdJobInfo(label: "com.ld", pid: 10, plistPath: "/tmp/b.plist")],
-            jobsByLabel: ["com.ld": LaunchdJobInfo(label: "com.ld", pid: 10, plistPath: "/tmp/b.plist")]
+            jobsByPID: [10: mismatchJob],
+            jobsByLabel: ["com.ld": mismatchJob]
         )
         let report = ServiceMatcher.evaluateState(
             service: def,
@@ -318,7 +319,7 @@ final class LaunchAgentTransitionTests: XCTestCase {
             label: "com.ld2"
         )
         let grp = ServiceGroup(projectKey: "c", section: .background, title: "L", isOwnProject: true, trees: [tree])
-        let job = LaunchdJobInfo(label: "com.ld2", pid: 55)
+        let job = LaunchdJobInfo(label: "com.ld2", pid: 55, isLoaded: true)
         let runSnap = LaunchdSnapshot(availability: .available, jobsByPID: [55: job], jobsByLabel: ["com.ld2": job])
         XCTAssertEqual(
             ServiceMatcher.evaluateState(

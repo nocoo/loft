@@ -14,6 +14,11 @@ struct PopoverView: View {
             headerBar
             Divider()
             searchBar
+            if let actionErr = viewModel.actionError {
+                errorBanner(actionErr, dismissable: true)
+            } else if let scanErr = viewModel.scanError {
+                errorBanner(scanErr, dismissable: false)
+            }
             if !viewModel.allAlerts.isEmpty {
                 alertBanner
             }
@@ -62,6 +67,25 @@ struct PopoverView: View {
             .textFieldStyle(.roundedBorder)
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
+    }
+
+    private func errorBanner(_ message: String, dismissable: Bool) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "xmark.octagon.fill")
+                .foregroundStyle(.red)
+            Text(message)
+                .font(.caption)
+                .lineLimit(2)
+            Spacer()
+            if dismissable {
+                Button { viewModel.dismissActionError() } label: { Image(systemName: "xmark") }
+                    .buttonStyle(.borderless)
+                    .font(.caption2)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Color.red.opacity(0.14))
     }
 
     private var alertBanner: some View {

@@ -21,7 +21,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             ?? (try? ConfigPaths.resolve(cliConfigDir: "/tmp/loft-fallback"))
             ?? { fatalError("Unable to resolve fallback ConfigPaths") }()
         self.paths = resolvedPaths
-        self.context = CLIRuntimeContext.live(paths: resolvedPaths)
+        let reaper = AppChildReaper { svc, status in
+            let alert = AlertItem(
+                type: .serviceExited,
+                severity: .warning,
+                status: .active,
+                targetKey: "crash:\(svc.id):\(status)",
+                title: "\(svc.name) exited unexpectedly",
+                message: "Service '\(svc.id)' exited with status \(status)."
+            )
+            Task { @MainActor in
+                NotificationService.shared.deliver(alert: alert)
+            }
+        }
+        self.context = CLIRuntimeContext.live(
+            paths: resolvedPaths,
+            processOwner: "app",
+            childWatcher: reaper
+        )
         self.viewModel = LoftViewModel(context: self.context)
         super.init()
     }
@@ -167,6 +184,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         if request.method == "config.reload" {
             await MainActor.run { viewModel.reloadConfiguration() }
             return ControlResponse(requestId: request.requestId, ok: true, status: .completed)
+        }
+        if request.method == "history.snapshot" {
+            let history = await context.scanCoordinator.currentHistorySnapshot()
+            guard let data = try? CLIJSON.makeEncoder(pretty: false).encode(history),
+                  let json = String(data: data, encoding: .utf8) else {
+                return ControlResponse(
+                    requestId: request.requestId,
+                    ok: false,
+                    status: .failed,
+                    errorCode: LoftErrorCode.runtimeError.rawValue,
+                    errorMessage: "Failed to encode daemon history snapshot."
+                )
+            }
+            return ControlResponse(requestId: request.requestId, ok: true, status: .completed, payload: json)
         }
         if request.method == "status" {
             Task { @MainActor in await viewModel.refreshNow() }

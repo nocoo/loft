@@ -43,9 +43,8 @@ if [ "$TOTAL" -eq 0 ] || [ "$FILE_COUNT" -eq 0 ]; then
 fi
 
 PCT=$(awk -v c="$COVERED" -v t="$TOTAL" 'BEGIN { printf "%.2f", (c / t) * 100 }')
-PCT_INT=$(awk -v c="$COVERED" -v t="$TOTAL" 'BEGIN { printf "%d", int((c / t) * 100 + 0.5) }')
 
-if [ "$PCT_INT" -lt "$THRESHOLD" ]; then
+if [ $((COVERED * 100)) -lt $((TOTAL * THRESHOLD)) ]; then
     echo "✗ Coverage ${PCT}% (${COVERED}/${TOTAL} lines across ${FILE_COUNT} files) is below threshold ${THRESHOLD}%"
     jq -r '
       .data[0].files[]

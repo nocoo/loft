@@ -6,6 +6,8 @@ struct PopoverGroupCardView: View {
     let viewModel: LoftViewModel
     let onOpenLogs: (ServiceDefinition) -> Void
 
+    @State private var showSaveSheet = false
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             headerRow
@@ -20,6 +22,9 @@ struct PopoverGroupCardView: View {
         }
         .padding(10)
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+        .sheet(isPresented: $showSaveSheet) {
+            SaveServiceSheetView(group: group, viewModel: viewModel)
+        }
     }
 
     private var headerRow: some View {
@@ -120,10 +125,7 @@ struct PopoverGroupCardView: View {
             }
         } else if group.section == .dev {
             Button("Save") {
-                let rawId = group.title.lowercased()
-                    .filter { $0.isLetter || $0.isNumber || $0 == "-" }
-                let safeId = rawId.isEmpty ? "svc-\(group.trees.first?.root.pid ?? 1)" : rawId
-                Task { await viewModel.saveGroupAsService(group, id: safeId) }
+                showSaveSheet = true
             }
             .buttonStyle(.bordered)
             .controlSize(.mini)

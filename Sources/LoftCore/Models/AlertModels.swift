@@ -6,6 +6,7 @@ public enum AlertType: String, Sendable, Codable, Equatable {
     case agentIdle
     case portConflict
     case caddyUnreachable
+    case serviceExited
 }
 
 public enum AlertSeverity: String, Sendable, Codable, Equatable {

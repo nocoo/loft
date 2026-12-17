@@ -131,7 +131,12 @@ final class ScanCoordinatorTests: XCTestCase {
         XCTAssertEqual(caddyTransport.callCount, 1)
 
         clock.uptimeNs = 3_000_000_000
-        let second = await coordinator.runOnce(config: config, services: [], pidStates: [:], isOnlineDaemon: false)
+        let second = await coordinator.runOnce(
+            config: config,
+            services: [],
+            pidStates: [:],
+            options: ScanRunOptions(isOnlineDaemon: false)
+        )
         XCTAssertEqual(second?.generation, 2)
         XCTAssertEqual(caddyTransport.callCount, 1)
 
