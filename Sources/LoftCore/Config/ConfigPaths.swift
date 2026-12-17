@@ -36,6 +36,10 @@ public struct ConfigPaths: Sendable, Codable, Equatable {
         runtimeDir.appendingPathComponent("\(Self.sanitizeFilename(id)).pid.json")
     }
 
+    public func pidGenerationURL(for id: String) -> URL {
+        runtimeDir.appendingPathComponent("\(Self.sanitizeFilename(id)).gen")
+    }
+
     public func transitionURL(for id: String) -> URL {
         runtimeDir.appendingPathComponent("transition-\(Self.sanitizeFilename(id)).json")
     }

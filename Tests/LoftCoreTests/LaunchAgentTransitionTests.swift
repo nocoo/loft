@@ -198,7 +198,7 @@ final class LaunchAgentTransitionTests: XCTestCase {
             wasLoaded: true,
             wasRunning: false
         )
-        try AtomicFileWriter.write(try JSONEncoder().encode(tx), to: paths.transitionURL(for: "own"))
+        try manager.writeTransitionAndOwnerMarker(transition: tx, plistData: Data("own".utf8))
         if case .recovered = try manager.reconcilePendingTransition(serviceId: "own", serviceStore: store) {
             XCTAssertFalse(FileManager.default.fileExists(atPath: ownPlist.path))
         } else {

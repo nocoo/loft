@@ -7,25 +7,58 @@ public struct FreshScanEnvironment {
     public let daemonOnline: Bool
 }
 
+private struct StopTargetResolution {
+    let env: FreshScanEnvironment
+    let hit: ResolvedTarget
+    let earlyResult: CLIExecutionResult?
+}
+
 private extension CLIApplication {
-    static func runStopServiceIfLaunchd(
-        _ hit: ResolvedTarget,
+    static func reconcileStopTarget(
+        _ target: String,
         opts: StopCommandOptions,
         json: Bool,
         ctx: CLIRuntimeContext
-    ) async throws -> CLIExecutionResult? {
-        guard let svc = hit.serviceDefinition else { return nil }
-        try ctx.launchAgentManager.reconcileOrThrow(serviceId: svc.id, serviceStore: ctx.serviceStore)
-        guard svc.mode == .launchd, opts.singlePid == nil else { return nil }
-        if !opts.dryRun {
-            let snap = ctx.launchdInspector.refresh(queryPrintForRunning: false)
-            try ctx.launchAgentManager.stop(service: svc, snapshot: snap)
+    ) async throws -> StopTargetResolution {
+        var env = try await scanFresh(context: ctx)
+        var targets = try TargetResolver.resolve(
+            target: opts.target,
+            snapshot: env.snapshot,
+            services: env.services,
+            destructive: true
+        )
+        var hit = targets[0]
+        if let svc = hit.serviceDefinition {
+            let reconciled = try ctx.launchAgentManager.reconcilePendingTransition(
+                serviceId: svc.id,
+                serviceStore: ctx.serviceStore
+            )
+            if case let .partialRecovery(_, msg) = reconciled {
+                throw LoftError(code: .indeterminate, message: msg)
+            }
+            if case .recovered = reconciled {
+                env = try await scanFresh(context: ctx)
+                targets = try TargetResolver.resolve(
+                    target: opts.target,
+                    snapshot: env.snapshot,
+                    services: env.services,
+                    destructive: true
+                )
+                hit = targets[0]
+            }
         }
-        let data = ["status": opts.dryRun ? "dryRun" : "stopped", "target": hit.targetLabel]
-        let out = json
-            ? CLIJSON.encodeEnvelope(command: "stop", data: data, date: ctx.clock.nowDate())
-            : "Stopped LaunchAgent '\(svc.id)'.\n"
-        return CLIExecutionResult(exitCode: 0, stdout: out)
+        if let svc = hit.serviceDefinition, svc.mode == .launchd, opts.singlePid == nil {
+            if !opts.dryRun {
+                let snap = ctx.launchdInspector.refresh(queryPrintForRunning: false)
+                try ctx.launchAgentManager.stop(service: svc, snapshot: snap)
+            }
+            let data = ["status": opts.dryRun ? "dryRun" : "stopped", "target": hit.targetLabel]
+            let out = json
+                ? CLIJSON.encodeEnvelope(command: "stop", data: data, date: ctx.clock.nowDate())
+                : "Stopped LaunchAgent '\(svc.id)'.\n"
+            return StopTargetResolution(env: env, hit: hit, earlyResult: CLIExecutionResult(exitCode: 0, stdout: out))
+        }
+        return StopTargetResolution(env: env, hit: hit, earlyResult: nil)
     }
 }
 
@@ -35,16 +68,13 @@ extension CLIApplication {
         json: Bool,
         context: CLIRuntimeContext
     ) async throws -> CLIExecutionResult {
-        let env = try await scanFresh(context: context)
-        let targets = try TargetResolver.resolve(
-            target: opts.target,
-            snapshot: env.snapshot,
-            services: env.services,
-            destructive: true
-        )
-        let hit = targets[0]
-        if let launchdResult = try await runStopServiceIfLaunchd(hit, opts: opts, json: json, ctx: context) {
-            return launchdResult
+        let prepared = try await reconcileStopTarget(opts.target, opts: opts, json: json, ctx: context)
+        if let earlyResult = prepared.earlyResult {
+            return earlyResult
+        }
+        let hit = prepared.hit
+        if !opts.dryRun, opts.singlePid == nil, let svc = hit.serviceDefinition, svc.mode == .loft {
+            try? context.runner.markStopping(serviceId: svc.id)
         }
 
         let scope: CloseScope = opts.singlePid.map { .singlePid($0) } ?? .tree
@@ -53,7 +83,7 @@ extension CLIApplication {
             trees: hit.trees,
             scope: scope,
             targetLabel: hit.targetLabel,
-            config: env.config.termination,
+            config: prepared.env.config.termination,
             timeoutOverrideSec: opts.timeoutSec,
             dryRun: opts.dryRun
         )

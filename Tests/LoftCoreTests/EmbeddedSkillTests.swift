@@ -25,7 +25,7 @@ final class EmbeddedSkillTests: XCTestCase {
         let outputRaw = try XCTUnwrap(EmbeddedSkill.jsonSchema(for: "output"))
         let outputSchema = try JSONSerialization.jsonObject(with: Data(outputRaw.utf8)) as? [String: Any]
         let defs = outputSchema?["$defs"] as? [String: Any]
-        for key in ["ListData", "InspectData", "CleanData", "DoctorReport", "CaddyStatus", "LogTailResult"] {
+        for key in ["ListData", "InspectData", "CleanData", "DoctorReport", "CaddyStatus", "ServiceDefinition"] {
             XCTAssertNotNil(defs?[key], "Missing $defs.\(key) in output schema")
         }
     }
@@ -42,20 +42,69 @@ final class EmbeddedSkillTests: XCTestCase {
             isCustomProfile: true
         )
         let ctx = CLIRuntimeContext.live(paths: paths)
-        for args in [
-            ["ls", "--no-caddy", "--json"],
-            ["alerts", "--json"],
-            ["caddy", "status", "--json"],
-            ["doctor", "--json"],
-            ["clean", "--agent-idle", "4h", "--by-uptime", "--dry-run", "--json"]
-        ] {
-            let res = await CLIApplication.execute(arguments: args) { _ in ctx }
-            XCTAssertEqual(res.exitCode, 0, "Command \(args) failed: \(res.stderr)")
-            let root = try JSONSerialization.jsonObject(with: Data(res.stdout.utf8)) as? [String: Any]
-            XCTAssertEqual(root?["ok"] as? Bool, true)
-            XCTAssertNotNil(root?["command"] as? String)
-            XCTAssertNotNil(root?["generatedAt"] as? String)
-            XCTAssertNotNil(root?["data"])
+        let rawOutput = try XCTUnwrap(EmbeddedSkill.jsonSchema(for: "output"))
+        let schemaObj = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: Data(rawOutput.utf8)) as? [String: Any]
+        )
+        let defs = try XCTUnwrap(schemaObj["$defs"] as? [String: Any])
+
+        try await assertMatches(args: ["ls", "--no-caddy", "--json"], defName: "ListData", defs: defs, ctx: ctx)
+        try await assertMatches(args: ["caddy", "status", "--json"], defName: "CaddyStatus", defs: defs, ctx: ctx)
+        try await assertMatches(args: ["doctor", "--json"], defName: "DoctorReport", defs: defs, ctx: ctx)
+        try await assertMatches(
+            args: ["clean", "--agent-idle", "4h", "--by-uptime", "--dry-run", "--json"],
+            defName: "CleanData",
+            defs: defs,
+            ctx: ctx
+        )
+        try await assertMatches(
+            args: ["add", "--id", "s1", "--cwd", tmp.path, "--json", "--", "/usr/bin/true"],
+            defName: "ServiceDefinition",
+            defs: defs,
+            ctx: ctx
+        )
+        try await assertMatches(args: ["logs", "s1", "--json"], defName: "LogTailResult", defs: defs, ctx: ctx)
+        try await assertMatches(args: ["rm", "s1", "--yes", "--json"], defName: "RemoveResult", defs: defs, ctx: ctx)
+    }
+
+    private func assertMatches(
+        args: [String],
+        defName: String,
+        defs: [String: Any],
+        ctx: CLIRuntimeContext
+    ) async throws {
+        let res = await CLIApplication.execute(arguments: args) { _ in ctx }
+        XCTAssertEqual(res.exitCode, 0, "Command \(args) failed: \(res.stderr)")
+        let env = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: Data(res.stdout.utf8)) as? [String: Any]
+        )
+        XCTAssertEqual(env["ok"] as? Bool, true)
+        XCTAssertNotNil(env["command"] as? String)
+        XCTAssertNotNil(env["generatedAt"] as? String)
+        let data = try XCTUnwrap(env["data"])
+        try validateObject(data, againstDef: defName, defs: defs)
+    }
+
+    private func validateObject(_ value: Any, againstDef name: String, defs: [String: Any]) throws {
+        let schema = try XCTUnwrap(defs[name] as? [String: Any])
+        let dict = try XCTUnwrap(value as? [String: Any], "Expected object for \(name)")
+        for req in schema["required"] as? [String] ?? [] {
+            XCTAssertNotNil(dict[req], "Missing required key '\(req)' in \(name)")
+        }
+        let props = schema["properties"] as? [String: Any] ?? [:]
+        for (key, propRaw) in props {
+            guard let prop = propRaw as? [String: Any], let val = dict[key] else { continue }
+            if let ref = prop["$ref"] as? String, ref.hasPrefix("#/$defs/") {
+                try validateObject(val, againstDef: String(ref.dropFirst("#/$defs/".count)), defs: defs)
+            } else if prop["type"] as? String == "array" {
+                XCTAssertTrue(val is [Any], "Expected array for \(name).\(key)")
+            } else if prop["type"] as? String == "boolean" {
+                XCTAssertTrue(val is Bool, "Expected boolean for \(name).\(key)")
+            } else if prop["type"] as? String == "string" {
+                XCTAssertTrue(val is String, "Expected string for \(name).\(key)")
+            } else if prop["type"] as? String == "integer" {
+                XCTAssertTrue(val is NSNumber, "Expected integer for \(name).\(key)")
+            }
         }
     }
 }

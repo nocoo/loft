@@ -111,7 +111,9 @@ Always pass `--json` for programmatic parsing. Never guess PIDs or blindly `kill
       }
     }
     """
+}
 
+extension EmbeddedSkill {
     private static let outputEnvelopeSchema = """
     {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -164,17 +166,84 @@ Always pass `--json` for programmatic parsing. Never guess PIDs or blindly `kill
         {
           "if": { "properties": { "ok": { "const": true }, "command": { "const": "logs" } } },
           "then": { "properties": { "data": { "$ref": "#/$defs/LogTailResult" } } }
+        },
+        {
+          "if": { "properties": { "ok": { "const": true }, "command": { "const": "stop" } } },
+          "then": { "properties": { "data": { "type": "object" } } }
+        },
+        {
+          "if": { "properties": { "ok": { "const": true }, "command": { "const": "kill" } } },
+          "then": { "properties": { "data": { "$ref": "#/$defs/KillResult" } } }
+        },
+        {
+          "if": { "properties": { "ok": { "const": true }, "command": { "const": "save" } } },
+          "then": { "properties": { "data": { "$ref": "#/$defs/ServiceDefinition" } } }
+        },
+        {
+          "if": { "properties": { "ok": { "const": true }, "command": { "const": "add" } } },
+          "then": { "properties": { "data": { "$ref": "#/$defs/ServiceDefinition" } } }
+        },
+        {
+          "if": { "properties": { "ok": { "const": true }, "command": { "const": "demote" } } },
+          "then": { "properties": { "data": { "$ref": "#/$defs/ServiceDefinition" } } }
+        },
+        {
+          "if": { "properties": { "ok": { "const": true }, "command": { "const": "rm" } } },
+          "then": { "properties": { "data": { "$ref": "#/$defs/RemoveResult" } } }
+        },
+        {
+          "if": { "properties": { "ok": { "const": true }, "command": { "const": "start" } } },
+          "then": { "properties": { "data": { "type": "object" } } }
+        },
+        {
+          "if": { "properties": { "ok": { "const": true }, "command": { "const": "restart" } } },
+          "then": { "properties": { "data": { "type": "object" } } }
+        },
+        {
+          "if": { "properties": { "ok": { "const": true }, "command": { "const": "promote" } } },
+          "then": { "properties": { "data": { "type": "object" } } }
         }
       ],
       "$defs": {
         "Coverage": {
           "type": "object",
-          "required": ["totalPIDs", "inaccessiblePIDCount", "isComplete"],
+          "required": [
+            "isComplete", "globalProcessListTruncated",
+            "inaccessiblePIDCount", "uninspectedSocketPIDCount", "truncatedFDCount"
+          ],
           "properties": {
-            "totalPIDs": { "type": "integer" },
+            "isComplete": { "type": "boolean" },
+            "globalProcessListTruncated": { "type": "boolean" },
             "inaccessiblePIDCount": { "type": "integer" },
             "uninspectedSocketPIDCount": { "type": "integer" },
-            "isComplete": { "type": "boolean" }
+            "truncatedFDCount": { "type": "integer" }
+          }
+        },
+        "ServiceDefinition": {
+          "type": "object",
+          "required": ["id", "name", "mode", "cwd", "command", "expectedPorts"],
+          "properties": {
+            "id": { "type": "string" },
+            "name": { "type": "string" },
+            "mode": { "type": "string", "enum": ["loft", "launchd"] },
+            "cwd": { "type": "string" },
+            "command": { "type": "array", "items": { "type": "string" } },
+            "expectedPorts": { "type": "array", "items": { "type": "integer" } }
+          }
+        },
+        "KillResult": {
+          "type": "object",
+          "required": ["killedPIDs", "alreadyExitedPIDs"],
+          "properties": {
+            "killedPIDs": { "type": "array", "items": { "type": "integer" } },
+            "alreadyExitedPIDs": { "type": "array", "items": { "type": "integer" } }
+          }
+        },
+        "RemoveResult": {
+          "type": "object",
+          "required": ["removed"],
+          "properties": {
+            "removed": { "type": "string" }
           }
         },
         "CaddyRoute": {

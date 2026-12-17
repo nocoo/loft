@@ -79,8 +79,14 @@ extension LoftViewModel {
         defer { setStopping(group.projectKey, active: false) }
 
         do {
-            if let svc = group.serviceDefinition, svc.mode == .launchd, singlePid == nil {
+            let effectiveSvc: ServiceDefinition?
+            if let svc = group.serviceDefinition {
                 try context.launchAgentManager.reconcileOrThrow(serviceId: svc.id, serviceStore: context.serviceStore)
+                effectiveSvc = (try? context.serviceStore.service(id: svc.id)) ?? svc
+            } else {
+                effectiveSvc = nil
+            }
+            if let svc = effectiveSvc, svc.mode == .launchd, singlePid == nil {
                 let snap = context.launchdInspector.refresh(queryPrintForRunning: false)
                 try context.launchAgentManager.stop(service: svc, snapshot: snap)
                 setForceToken(nil, forKey: group.projectKey)
@@ -88,8 +94,11 @@ extension LoftViewModel {
                 await refreshNow(forceLaunchd: true)
                 return
             }
+            if let svc = effectiveSvc, svc.mode == .loft, singlePid == nil {
+                try? context.runner.markStopping(serviceId: svc.id)
+            }
 
-            let label = group.serviceDefinition.map { "id:\($0.id)" } ?? group.projectKey
+            let label = effectiveSvc.map { "id:\($0.id)" } ?? group.projectKey
             let scope: CloseScope = singlePid.map { .singlePid($0) } ?? .tree
             let outcome = try await context.terminator.stop(
                 group: group,

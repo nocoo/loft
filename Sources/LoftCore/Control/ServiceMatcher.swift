@@ -94,7 +94,7 @@ public enum ServiceMatcher {
     ) -> ServiceStateReport {
         let allTrees = groups.flatMap(\.trees)
         if let pidState {
-            if pidState.state == .running, let pid = pidState.pid {
+            if pidState.state == .running || pidState.state == .stopping, let pid = pidState.pid {
                 let matching = allTrees.filter {
                     $0.root.pid == pid && $0.root.startTimeEpochUs == pidState.startTimeEpochUs
                 }

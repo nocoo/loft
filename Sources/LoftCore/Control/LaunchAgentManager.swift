@@ -90,8 +90,18 @@ public struct LaunchAgentManager: Sendable {
         return try PropertyListSerialization.data(fromPropertyList: dict, format: .xml, options: 0)
     }
 
+    public func ensureLaunchdAvailable(_ snapshot: LaunchdSnapshot) throws {
+        guard snapshot.availability == .available else {
+            throw LoftError(
+                code: .runtimeError,
+                message: "launchd state unavailable (launchctl list failed); refusing LaunchAgent lifecycle change."
+            )
+        }
+    }
+
     public func start(service: ServiceDefinition, snapshot: LaunchdSnapshot) throws {
         try ensureLaunchdMutationAllowed()
+        try ensureLaunchdAvailable(snapshot)
         guard service.mode == .launchd, let plistPath = service.launchd.plistPath else {
             throw LoftError(code: .invalidArgs, message: "Service '\(service.id)' is missing a LaunchAgent plistPath.")
         }
@@ -115,6 +125,7 @@ public struct LaunchAgentManager: Sendable {
 
     public func stop(service: ServiceDefinition, snapshot: LaunchdSnapshot) throws {
         try ensureLaunchdMutationAllowed()
+        try ensureLaunchdAvailable(snapshot)
         guard service.mode == .launchd else {
             throw LoftError(code: .invalidArgs, message: "Service '\(service.id)' is not a LaunchAgent service.")
         }
@@ -128,6 +139,7 @@ public struct LaunchAgentManager: Sendable {
 
     public func restart(service: ServiceDefinition, snapshot: LaunchdSnapshot) throws {
         try ensureLaunchdMutationAllowed()
+        try ensureLaunchdAvailable(snapshot)
         guard service.mode == .launchd else {
             throw LoftError(code: .invalidArgs, message: "Service '\(service.id)' is not a LaunchAgent service.")
         }
@@ -263,7 +275,9 @@ public struct LaunchAgentManager: Sendable {
         }
         return transition
     }
+}
 
+extension LaunchAgentManager {
     public func demote(
         service: ServiceDefinition,
         deletePlist: Bool,
@@ -271,6 +285,7 @@ public struct LaunchAgentManager: Sendable {
         serviceStore: ServiceStore
     ) throws -> DemoteOutcome {
         try ensureLaunchdMutationAllowed()
+        try ensureLaunchdAvailable(launchdSnapshot)
         guard service.mode == .launchd else {
             throw LoftError(code: .invalidArgs, message: "Service '\(service.id)' is already mode 'loft'.")
         }
@@ -279,45 +294,70 @@ public struct LaunchAgentManager: Sendable {
         var updated = service
         updated.mode = .loft
         updated.launchd.plistPath = nil
-        var snapshot = buildDemoteTransition(
+        let snapshot = buildDemoteTransition(
             service: service,
             updated: updated,
             label: label,
             plistPath: plistPath,
             snapshot: launchdSnapshot
         )
-        try persistTransitionSnapshot(snapshot)
+        let snapshotData = plistPath.flatMap { try? Data(contentsOf: URL(fileURLWithPath: $0)) }
+        try writeTransitionAndOwnerMarker(
+            transition: snapshot,
+            plistData: snapshotData ?? Data()
+        )
 
-        var plistResult = PlistDisposition(archivedPath: nil, deleted: false)
-        try withServiceAndLaunchdLock(serviceId: service.id, label: label) {
-            if snapshot.wasLoaded {
-                try runLaunchctl(["bootout", "gui/\(uid)/\(label)"], failurePrefix: "launchctl bootout")
-                snapshot = snapshot.advancing(phase: .bootedOut)
-                try? persistTransitionSnapshot(snapshot)
-            }
-            do {
-                try serviceStore.upsert(updated)
-            } catch {
-                if snapshot.wasLoaded, let plistPath, FileManager.default.fileExists(atPath: plistPath) {
-                    try? runLaunchctl(["bootstrap", "gui/\(uid)", plistPath], failurePrefix: "rollback bootstrap")
-                }
-                throw error
-            }
-            snapshot = snapshot.advancing(phase: .registryUpdated)
-            try? persistTransitionSnapshot(snapshot)
-            plistResult = try archiveOrDeleteOwnedPlist(
-                service: service,
-                plistPath: plistPath,
-                deletePlist: deletePlist
-            )
-        }
-
+        let spec = DemoteExecutionSpec(
+            service: service,
+            updated: updated,
+            label: label,
+            plistPath: plistPath,
+            deletePlist: deletePlist,
+            snapshot: snapshot
+        )
+        let plistResult = try executeDemoteLocked(spec: spec, serviceStore: serviceStore)
         clearTransitionArtifacts(serviceId: service.id, label: label)
         return DemoteOutcome(
             service: updated,
             archivedPlistPath: plistResult.archivedPath,
             deletedPlist: plistResult.deleted
         )
+    }
+
+    private struct DemoteExecutionSpec {
+        let service: ServiceDefinition
+        let updated: ServiceDefinition
+        let label: String
+        let plistPath: String?
+        let deletePlist: Bool
+        let snapshot: TransitionSnapshot
+    }
+
+    private func executeDemoteLocked(spec: DemoteExecutionSpec, serviceStore: ServiceStore) throws -> PlistDisposition {
+        var current = spec.snapshot
+        return try withServiceAndLaunchdLock(serviceId: spec.service.id, label: spec.label) {
+            if current.wasLoaded {
+                try runLaunchctl(["bootout", "gui/\(uid)/\(spec.label)"], failurePrefix: "launchctl bootout")
+                current = current.advancing(phase: .bootedOut)
+                try persistTransitionSnapshot(current)
+            }
+            do {
+                try serviceStore.upsert(spec.updated)
+            } catch {
+                if current.wasLoaded, let plistPath = spec.plistPath,
+                   FileManager.default.fileExists(atPath: plistPath) {
+                    try? runLaunchctl(["bootstrap", "gui/\(uid)", plistPath], failurePrefix: "rollback bootstrap")
+                }
+                throw error
+            }
+            current = current.advancing(phase: .registryUpdated)
+            try persistTransitionSnapshot(current)
+            return try archiveOrDeleteOwnedPlist(
+                service: spec.service,
+                plistPath: spec.plistPath,
+                deletePlist: spec.deletePlist
+            )
+        }
     }
 
     private func buildDemoteTransition(

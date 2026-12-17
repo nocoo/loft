@@ -3,7 +3,7 @@ import Foundation
 public struct LogFollower: Sendable {
     private var inode: UInt64?
     private var offset: UInt64
-    private var pendingFragment = ""
+    private var pendingBytes = Data()
 
     public init(url: URL, initialOffset: UInt64) {
         self.offset = initialOffset
@@ -20,9 +20,10 @@ public struct LogFollower: Sendable {
 
         let rotated = (inode != nil && currentInode != nil && inode != currentInode) || fileSize < offset
         if rotated {
-            if !pendingFragment.isEmpty {
-                emitted.append(pendingFragment)
-                pendingFragment = ""
+            if !pendingBytes.isEmpty {
+                let flushed = decodeLine(pendingBytes)
+                if !flushed.isEmpty { emitted.append(flushed) }
+                pendingBytes.removeAll(keepingCapacity: false)
             }
             offset = 0
         }
@@ -34,24 +35,33 @@ public struct LogFollower: Sendable {
         defer { try? handle.close() }
         try? handle.seek(toOffset: offset)
         let data = handle.readDataToEndOfFile()
+        guard !data.isEmpty else { return emitted }
         offset += UInt64(data.count)
-        guard !data.isEmpty, let chunk = String(data: data, encoding: .utf8) else {
-            return emitted
-        }
+        pendingBytes.append(data)
 
-        let combined = pendingFragment + chunk
-        let endsWithNewline = combined.hasSuffix("\n") || combined.hasSuffix("\r\n")
-        var parts = combined.components(separatedBy: .newlines)
-        if !endsWithNewline {
-            pendingFragment = parts.removeLast()
-        } else {
-            pendingFragment = ""
-            if parts.last?.isEmpty == true {
-                parts.removeLast()
+        var startIdx = pendingBytes.startIndex
+        while let nlIdx = pendingBytes[startIdx...].firstIndex(of: 0x0A) {
+            var lineSlice = pendingBytes[startIdx..<nlIdx]
+            if lineSlice.last == 0x0D {
+                lineSlice = lineSlice.dropLast()
             }
+            let line = decodeLine(Data(lineSlice))
+            if !line.isEmpty {
+                emitted.append(line)
+            }
+            startIdx = pendingBytes.index(after: nlIdx)
         }
-        emitted.append(contentsOf: parts.filter { !$0.isEmpty })
+        if startIdx > pendingBytes.startIndex {
+            pendingBytes = Data(pendingBytes[startIdx...])
+        }
         return emitted
+    }
+
+    private func decodeLine(_ raw: Data) -> String {
+        if let valid = String(bytes: raw, encoding: .utf8) {
+            return valid
+        }
+        return String(bytes: raw.map { $0 < 0x80 ? $0 : 0x3F }, encoding: .ascii) ?? ""
     }
 
     private static func readInode(at url: URL) -> UInt64? {

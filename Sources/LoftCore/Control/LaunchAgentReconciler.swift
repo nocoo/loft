@@ -133,24 +133,17 @@ extension LaunchAgentManager {
         store: ServiceStore
     ) throws -> TransitionReconcileResult {
         if let current, current.mode == .loft {
-            if isLoadedNow {
-                try? runLaunchctl(["bootout", "gui/\(uid)/\(snapshot.targetLabel)"], failurePrefix: "bootout")
-            }
-            if snapshot.previousService.launchd.ownedByLoft, !snapshot.targetPlistPath.isEmpty,
-               FileManager.default.fileExists(atPath: snapshot.targetPlistPath) {
-                _ = try archiveOrDeleteOwnedPlist(
-                    service: snapshot.previousService,
-                    plistPath: snapshot.targetPlistPath,
-                    deletePlist: false
-                )
-            }
-            clearTransitionArtifacts(serviceId: snapshot.serviceId, label: snapshot.targetLabel)
-            return .recovered(
-                serviceId: snapshot.serviceId,
-                message: "Completed plist archival after interrupted demote."
-            )
+            return try reconcileAlreadyLoftDemote(snapshot: snapshot, isLoadedNow: isLoadedNow)
         }
         if snapshot.phase == .bootedOut && !isLoadedNow, let target = snapshot.targetService {
+            let plistExists = !snapshot.targetPlistPath.isEmpty
+                && FileManager.default.fileExists(atPath: snapshot.targetPlistPath)
+            if plistExists && !plistMatchesMarker(snapshot: snapshot) {
+                return .partialRecovery(
+                    serviceId: snapshot.serviceId,
+                    message: "Plist changed on disk during interrupted demote for '\(snapshot.targetLabel)'."
+                )
+            }
             try store.upsert(target)
             _ = try archiveOrDeleteOwnedPlist(
                 service: snapshot.previousService,
@@ -170,6 +163,34 @@ extension LaunchAgentManager {
         return .partialRecovery(
             serviceId: snapshot.serviceId,
             message: "Unable to automatically reconcile demote for '\(snapshot.serviceId)'."
+        )
+    }
+
+    private func reconcileAlreadyLoftDemote(
+        snapshot: TransitionSnapshot,
+        isLoadedNow: Bool
+    ) throws -> TransitionReconcileResult {
+        if isLoadedNow {
+            try runLaunchctl(["bootout", "gui/\(uid)/\(snapshot.targetLabel)"], failurePrefix: "bootout")
+        }
+        if snapshot.previousService.launchd.ownedByLoft, !snapshot.targetPlistPath.isEmpty,
+           FileManager.default.fileExists(atPath: snapshot.targetPlistPath) {
+            guard plistMatchesMarker(snapshot: snapshot) else {
+                return .partialRecovery(
+                    serviceId: snapshot.serviceId,
+                    message: "Unmanaged plist modified during interrupted demote for '\(snapshot.targetLabel)'."
+                )
+            }
+            _ = try archiveOrDeleteOwnedPlist(
+                service: snapshot.previousService,
+                plistPath: snapshot.targetPlistPath,
+                deletePlist: false
+            )
+        }
+        clearTransitionArtifacts(serviceId: snapshot.serviceId, label: snapshot.targetLabel)
+        return .recovered(
+            serviceId: snapshot.serviceId,
+            message: "Completed plist archival after interrupted demote."
         )
     }
 }

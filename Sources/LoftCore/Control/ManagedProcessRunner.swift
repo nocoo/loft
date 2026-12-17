@@ -103,6 +103,16 @@ public struct LogTailResult: Sendable, Codable, Equatable {
     }
 }
 
+public struct PidClearOutcome: Sendable, Equatable {
+    public let cleared: Bool
+    public let wasStopping: Bool
+
+    public init(cleared: Bool, wasStopping: Bool) {
+        self.cleared = cleared
+        self.wasStopping = wasStopping
+    }
+}
+
 public struct ManagedProcessRunner: Sendable {
     public static let maxRotatedLogBytes: UInt64 = 10 * 1024 * 1024
 
@@ -136,14 +146,29 @@ public struct ManagedProcessRunner: Sendable {
         return try JSONDecoder().decode(RuntimePidState.self, from: data)
     }
 
-    public func clearPidStateIfGenerationMatches(serviceId: String, generation: Int) throws -> Bool {
+    public func markStopping(serviceId: String) throws {
+        try FileLock.withLock(at: paths.serviceLockURL(for: serviceId)) {
+            guard var current = try readPidState(serviceId: serviceId), current.state == .running else {
+                return
+            }
+            current.state = .stopping
+            try writePidState(current, serviceId: serviceId)
+        }
+    }
+
+    public func clearPidStateOutcomeIfGenerationMatches(serviceId: String, generation: Int) throws -> PidClearOutcome {
         try FileLock.withLock(at: paths.serviceLockURL(for: serviceId)) {
             guard let current = try readPidState(serviceId: serviceId), current.generation == generation else {
-                return false
+                return PidClearOutcome(cleared: false, wasStopping: false)
             }
+            let wasStopping = current.state == .stopping
             try? FileManager.default.removeItem(at: paths.pidStateURL(for: serviceId))
-            return true
+            return PidClearOutcome(cleared: true, wasStopping: wasStopping)
         }
+    }
+
+    public func clearPidStateIfGenerationMatches(serviceId: String, generation: Int) throws -> Bool {
+        try clearPidStateOutcomeIfGenerationMatches(serviceId: serviceId, generation: generation).cleared
     }
 
     public func start(
@@ -177,7 +202,7 @@ public struct ManagedProcessRunner: Sendable {
             }
             let logURL = paths.modeALogURL(for: service.id)
             try rotateStoppedLogIfNeeded(at: logURL)
-            let generation = (previous?.generation ?? 0) + 1
+            let generation = try nextGeneration(serviceId: service.id, previous: previous)
             return try launchAndRecordPidState(
                 service: service,
                 spec: LaunchSpec(
@@ -304,6 +329,15 @@ public struct ManagedProcessRunner: Sendable {
         }
         let bounded = rawLines.count > maxLines ? Array(rawLines.suffix(maxLines)) : rawLines
         return LogTailResult(lines: bounded, nextOffset: fileSize, truncatedByBytes: fileSize > byteCap)
+    }
+
+    private func nextGeneration(serviceId: String, previous: RuntimePidState?) throws -> Int {
+        let genURL = paths.pidGenerationURL(for: serviceId)
+        let persisted = (try? String(contentsOf: genURL, encoding: .utf8))
+            .flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) } ?? 0
+        let next = max(persisted, previous?.generation ?? 0) + 1
+        try AtomicFileWriter.write(Data("\(next)\n".utf8), to: genURL, permissions: 0o600)
+        return next
     }
 
     private func writePidState(_ state: RuntimePidState, serviceId: String) throws {

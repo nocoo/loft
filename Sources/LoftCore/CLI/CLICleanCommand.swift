@@ -56,7 +56,6 @@ private struct CleanTarget {
 private struct CleanRunSpec {
     let byUptime: Bool
     let thresholdSec: TimeInterval
-    let latestIdle: [ProcessIdentity: TreeIdleHistory]
     let termination: TerminationConfig
     let context: CLIRuntimeContext
 }
@@ -72,6 +71,7 @@ extension CLIApplication {
         let daemonHistory = try await resolveCleanHistory(
             opts: opts,
             env: env,
+            thresholdSec: thresholdSec,
             context: context
         )
         let candidates = selectCleanCandidates(
@@ -81,12 +81,6 @@ extension CLIApplication {
             thresholdSec: thresholdSec,
             nowDate: context.clock.nowDate()
         )
-        if candidates.isEmpty, let history = daemonHistory, history.monitoringSeconds < thresholdSec {
-            throw LoftError(
-                code: .insufficientHistory,
-                message: "Insufficient monitoring history (\(Int(history.monitoringSeconds))s < \(Int(thresholdSec))s)."
-            )
-        }
         let payload = opts.dryRun
             ? dryRunPayload(candidates: candidates, byUptime: opts.byUptime)
             : try await executeCleanTargets(
@@ -102,6 +96,7 @@ extension CLIApplication {
     private static func resolveCleanHistory(
         opts: CleanCommandOptions,
         env: FreshScanEnvironment,
+        thresholdSec: TimeInterval,
         context: CLIRuntimeContext
     ) async throws -> DaemonHistorySnapshot? {
         if opts.byUptime { return nil }
@@ -109,6 +104,12 @@ extension CLIApplication {
             throw LoftError(
                 code: .insufficientHistory,
                 message: "Loft.app continuous idle history unavailable; pass --by-uptime to clean by age."
+            )
+        }
+        if history.monitoringSeconds < thresholdSec {
+            throw LoftError(
+                code: .insufficientHistory,
+                message: "Insufficient monitoring history (\(Int(history.monitoringSeconds))s < \(Int(thresholdSec))s)."
             )
         }
         return history
@@ -182,16 +183,9 @@ extension CLIApplication {
         termination: TerminationConfig,
         context: CLIRuntimeContext
     ) async throws -> CleanResultData {
-        var latestIdle: [ProcessIdentity: TreeIdleHistory] = [:]
-        if !opts.byUptime, let refreshed = await fetchDaemonHistory(context: context) {
-            for item in refreshed.idleHistories {
-                latestIdle[ProcessIdentity(pid: item.rootPID, startTimeEpochUs: item.rootStartTimeEpochUs)] = item
-            }
-        }
         let spec = CleanRunSpec(
             byUptime: opts.byUptime,
             thresholdSec: thresholdSec,
-            latestIdle: latestIdle,
             termination: termination,
             context: context
         )
@@ -224,31 +218,55 @@ extension CLIApplication {
         )
     }
 
+    private static func reverifyTarget(_ target: CleanTarget, spec: CleanRunSpec) async -> CleanTarget? {
+        guard let freshEnv = try? await scanFresh(context: spec.context, noCaddy: true) else { return nil }
+        let matched = freshEnv.snapshot.groups
+            .filter { $0.section == .dev }
+            .flatMap { grp in grp.trees.map { (grp, $0) } }
+            .first {
+                $0.1.origin.kind == .codingAgent
+                    && $0.1.root.pid == target.tree.root.pid
+                    && $0.1.root.startTimeEpochUs == target.tree.root.startTimeEpochUs
+            }
+        guard let (freshGroup, freshTree) = matched else { return nil }
+        if !spec.byUptime {
+            guard let refreshed = await fetchDaemonHistory(context: spec.context) else { return nil }
+            let liveIdle = refreshed.idleHistories.first {
+                $0.rootPID == freshTree.root.pid && $0.rootStartTimeEpochUs == freshTree.root.startTimeEpochUs
+            }
+            guard let liveIdle, liveIdle.idleSeconds >= spec.thresholdSec else { return nil }
+            return CleanTarget(
+                group: freshGroup,
+                tree: freshTree,
+                ageSeconds: target.ageSeconds,
+                idleSeconds: liveIdle.idleSeconds
+            )
+        }
+        return CleanTarget(group: freshGroup, tree: freshTree, ageSeconds: target.ageSeconds, idleSeconds: nil)
+    }
+
     private static func stopSingleCleanTarget(_ target: CleanTarget, spec: CleanRunSpec) async -> CleanItemOutcome {
         let ports = target.tree.listeningSockets.map(\.port)
-        if !spec.byUptime {
-            let key = ProcessIdentity(pid: target.tree.root.pid, startTimeEpochUs: target.tree.root.startTimeEpochUs)
-            guard let liveIdle = spec.latestIdle[key], liveIdle.idleSeconds >= spec.thresholdSec else {
-                return CleanItemOutcome(
-                    projectKey: target.group.projectKey,
-                    rootPID: target.tree.root.pid,
-                    ageSeconds: target.ageSeconds,
-                    idleSeconds: target.idleSeconds,
-                    ports: ports,
-                    status: "skippedActive",
-                    message: "Tree became active before termination."
-                )
-            }
+        guard let verified = await reverifyTarget(target, spec: spec) else {
+            return CleanItemOutcome(
+                projectKey: target.group.projectKey,
+                rootPID: target.tree.root.pid,
+                ageSeconds: target.ageSeconds,
+                idleSeconds: target.idleSeconds,
+                ports: ports,
+                status: "skippedActive",
+                message: "Tree became active or changed ownership before termination."
+            )
         }
         do {
             let res = try await spec.context.terminator.stop(
-                group: target.group,
-                trees: [target.tree],
+                group: verified.group,
+                trees: [verified.tree],
                 scope: .tree,
-                targetLabel: "pid:\(target.tree.root.pid)",
+                targetLabel: "pid:\(verified.tree.root.pid)",
                 config: spec.termination
             )
-            return outcomeFromStop(res, target: target, ports: ports)
+            return outcomeFromStop(res, target: verified, ports: verified.tree.listeningSockets.map(\.port))
         } catch {
             return CleanItemOutcome(
                 projectKey: target.group.projectKey,

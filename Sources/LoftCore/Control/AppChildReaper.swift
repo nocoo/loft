@@ -72,9 +72,11 @@ public final class AppChildReaper: ChildProcessWatching, @unchecked Sendable {
         generation: Int,
         runner: ManagedProcessRunner
     ) {
-        let cleared = (try? runner.clearPidStateIfGenerationMatches(serviceId: service.id, generation: generation))
-            ?? false
-        guard cleared else { return }
+        let outcome = (try? runner.clearPidStateOutcomeIfGenerationMatches(
+            serviceId: service.id,
+            generation: generation
+        )) ?? PidClearOutcome(cleared: false, wasStopping: false)
+        guard outcome.cleared, !outcome.wasStopping else { return }
         let signalBits = status & 0x7F
         let exitCode = (status >> 8) & 0xFF
         let abnormal = reapedPID > 0 && (signalBits != 0 || exitCode != 0)

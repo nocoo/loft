@@ -170,6 +170,9 @@ extension CLIApplication {
         context: CLIRuntimeContext
     ) async throws {
         let dummy = ServiceGroup(projectKey: service.id, section: .services, title: service.name, isOwnProject: true)
+        if service.mode == .loft {
+            try? context.runner.markStopping(serviceId: service.id)
+        }
         let outcome = try await context.terminator.stop(
             group: dummy,
             trees: report.matchedTrees,
@@ -379,10 +382,15 @@ extension CLIApplication {
             return CLIExecutionResult(exitCode: 0, stdout: out)
         }
 
-        for line in initial.lines {
+        let initialSlice = initialFollowSlice(
+            logURL: logURL,
+            maxLines: min(lines, cfg.ui.logBufferLines),
+            maxBytes: cfg.ui.logBufferMaxBytes
+        )
+        for line in initialSlice.lines {
             emitFollowLine(line, json: json, context: context)
         }
-        var follower = LogFollower(url: logURL, initialOffset: initial.nextOffset)
+        var follower = LogFollower(url: logURL, initialOffset: initialSlice.completeOffset)
         var completedIterations = 0
         while !Task.isCancelled {
             if let limit = followIterations, completedIterations >= limit {
@@ -402,6 +410,35 @@ extension CLIApplication {
             }
         }
         return CLIExecutionResult(exitCode: 0, stdout: "")
+    }
+
+    private static func initialFollowSlice(
+        logURL: URL,
+        maxLines: Int,
+        maxBytes: Int
+    ) -> (lines: [String], completeOffset: UInt64) {
+        guard let handle = try? FileHandle(forReadingFrom: logURL),
+              let fileSize = try? handle.seekToEnd(), fileSize > 0 else {
+            return ([], 0)
+        }
+        defer { try? handle.close() }
+        let byteCap = UInt64(max(1, maxBytes))
+        let startOffset = fileSize > byteCap ? (fileSize - byteCap) : 0
+        try? handle.seek(toOffset: startOffset)
+        let data = handle.readDataToEndOfFile()
+        guard let lastNewlineIdx = data.lastIndex(of: 0x0A) else {
+            return ([], startOffset)
+        }
+        let completeEnd = data.distance(from: data.startIndex, to: lastNewlineIdx) + 1
+        let completeData = data.prefix(completeEnd)
+        let completeOffset = startOffset + UInt64(completeEnd)
+        let text = String(bytes: completeData, encoding: .utf8)
+            ?? (String(bytes: completeData.map { $0 < 0x80 ? $0 : 0x3F }, encoding: .ascii) ?? "")
+        var rawLines = text.components(separatedBy: .newlines)
+        if startOffset > 0, rawLines.count > 1 { rawLines.removeFirst() }
+        if rawLines.last?.isEmpty == true { rawLines.removeLast() }
+        let bounded = rawLines.count > maxLines ? Array(rawLines.suffix(maxLines)) : rawLines
+        return (bounded, completeOffset)
     }
 
     private static func emitFollowLine(_ line: String, json: Bool, context: CLIRuntimeContext) {

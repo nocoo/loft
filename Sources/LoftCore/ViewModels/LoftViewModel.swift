@@ -175,7 +175,12 @@ public final class LoftViewModel {
     }
 
     public func refreshNow(forceLaunchd: Bool = false, forceCaddy: Bool = false) async {
-        guard !isRefreshing else { return }
+        if isRefreshing {
+            guard forceLaunchd || forceCaddy else { return }
+            while isRefreshing {
+                try? await Task.sleep(nanoseconds: 20_000_000)
+            }
+        }
         isRefreshing = true
         defer { isRefreshing = false }
 

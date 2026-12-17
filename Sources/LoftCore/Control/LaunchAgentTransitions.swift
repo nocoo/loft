@@ -178,6 +178,7 @@ struct PlistDisposition {
 
 extension LaunchAgentManager {
     func validatePromoteCollisions(label: String, plistURL: URL, snapshot: LaunchdSnapshot) throws {
+        try ensureLaunchdAvailable(snapshot)
         if snapshot.jobsByLabel[label] != nil || FileManager.default.fileExists(atPath: plistURL.path) {
             throw LoftError(
                 code: .labelConflict,
@@ -286,22 +287,24 @@ extension LaunchAgentManager {
                 targetService: updated,
                 plistWritten: true
             )
-            try? persistTransitionSnapshot(currentTx)
+            try persistTransitionSnapshot(currentTx)
+            var didBootstrapThisOp = false
             do {
                 if !spec.noStart {
-                    currentTx = currentTx.advancing(phase: .bootstrapped, bootstrapAttempted: true)
-                    try? persistTransitionSnapshot(currentTx)
                     try runLaunchctl(
                         ["bootstrap", "gui/\(uid)", spec.plistURL.path],
                         failurePrefix: "launchctl bootstrap"
                     )
+                    didBootstrapThisOp = true
+                    currentTx = currentTx.advancing(phase: .bootstrapped, bootstrapAttempted: true)
+                    try persistTransitionSnapshot(currentTx)
                     kickstartIfStoppedAfterBootstrap(label: spec.label)
                 }
                 try serviceStore.upsert(updated)
             } catch {
                 let rolledBack = attemptPromoteRollback(
                     spec: spec,
-                    bootstrapped: currentTx.bootstrapAttempted,
+                    bootstrappedByThisOp: didBootstrapThisOp,
                     expectedSHA256: plistDigest
                 )
                 if rolledBack {
@@ -324,9 +327,15 @@ extension LaunchAgentManager {
         }
     }
 
-    private func attemptPromoteRollback(spec: PromoteCommitSpec, bootstrapped: Bool, expectedSHA256: String) -> Bool {
+    private func attemptPromoteRollback(
+        spec: PromoteCommitSpec,
+        bootstrappedByThisOp: Bool,
+        expectedSHA256: String
+    ) -> Bool {
+        let plistMatchesUs = FileManager.default.fileExists(atPath: spec.plistURL.path)
+            && ((try? Data(contentsOf: spec.plistURL)).map { sha256Hex($0) == expectedSHA256 } ?? false)
         var clean = true
-        if bootstrapped {
+        if bootstrappedByThisOp && plistMatchesUs {
             let bootoutRes = executor.run(arguments: ["bootout", "gui/\(uid)/\(spec.label)"], timeoutSec: 5.0)
             if case let .success(out) = bootoutRes, out.exitCode != 0 {
                 let listRes = executor.run(arguments: ["list"], timeoutSec: 2.0)
@@ -338,9 +347,7 @@ extension LaunchAgentManager {
                 clean = false
             }
         }
-        if FileManager.default.fileExists(atPath: spec.plistURL.path),
-           let diskData = try? Data(contentsOf: spec.plistURL),
-           sha256Hex(diskData) == expectedSHA256 {
+        if plistMatchesUs {
             do {
                 try FileManager.default.removeItem(at: spec.plistURL)
             } catch {

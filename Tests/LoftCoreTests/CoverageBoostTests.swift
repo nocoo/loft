@@ -145,7 +145,8 @@ final class CoverageBoostTests: XCTestCase {
         )
         let store = ServiceStore(paths: paths)
         let plistURL = paths.userLaunchAgentsDir.appendingPathComponent("com.loft.d1.plist")
-        try Data("plist".utf8).write(to: plistURL)
+        let plistData = Data("plist".utf8)
+        try plistData.write(to: plistURL)
         let launchdSvc = ServiceDefinition(
             id: "d1",
             name: "D1",
@@ -172,7 +173,7 @@ final class CoverageBoostTests: XCTestCase {
             wasLoaded: true,
             wasRunning: false
         )
-        try mgr.persistTransitionSnapshot(tx)
+        try mgr.writeTransitionAndOwnerMarker(transition: tx, plistData: plistData)
         exec.listShouldFail = true
         if case .partialRecovery = try mgr.reconcilePendingTransition(serviceId: "d1", serviceStore: store) {
         } else {

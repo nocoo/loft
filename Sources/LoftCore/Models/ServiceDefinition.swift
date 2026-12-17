@@ -97,6 +97,7 @@ public struct ServiceRegistry: Sendable, Codable, Equatable {
 public enum RuntimeLaunchState: String, Sendable, Codable, Equatable {
     case starting
     case running
+    case stopping
 }
 
 public struct RuntimePidState: Sendable, Codable, Equatable {
