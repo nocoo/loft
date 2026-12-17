@@ -2,147 +2,6 @@ import CryptoKit
 import Darwin
 import Foundation
 
-public enum TransitionDirection: String, Sendable, Codable, Equatable {
-    case promote
-    case demote
-}
-
-public enum TransitionPhase: String, Sendable, Codable, Equatable {
-    case prepared
-    case stoppingOld
-    case plistWritten
-    case bootstrapped
-    case bootedOut
-    case registryUpdated
-}
-
-public struct TransitionSnapshot: Sendable, Codable, Equatable {
-    public let operationId: String
-    public let direction: TransitionDirection
-    public let serviceId: String
-    public let targetLabel: String
-    public let targetPlistPath: String
-    public let originConfigDir: String
-    public let previousService: ServiceDefinition
-    public let targetService: ServiceDefinition?
-    public let phase: TransitionPhase
-    public let wasLoaded: Bool
-    public let wasRunning: Bool
-    public let previousPlistBase64: String?
-    public let plistWritten: Bool
-    public let bootstrapAttempted: Bool
-    public let survivingPIDs: [Int32]
-    public let forceTokenId: String?
-
-    public init(
-        operationId: String,
-        direction: TransitionDirection,
-        serviceId: String,
-        targetLabel: String,
-        targetPlistPath: String,
-        originConfigDir: String,
-        previousService: ServiceDefinition,
-        targetService: ServiceDefinition? = nil,
-        phase: TransitionPhase = .prepared,
-        wasLoaded: Bool,
-        wasRunning: Bool,
-        previousPlistBase64: String? = nil,
-        plistWritten: Bool = false,
-        bootstrapAttempted: Bool = false,
-        survivingPIDs: [Int32] = [],
-        forceTokenId: String? = nil
-    ) {
-        self.operationId = operationId
-        self.direction = direction
-        self.serviceId = serviceId
-        self.targetLabel = targetLabel
-        self.targetPlistPath = targetPlistPath
-        self.originConfigDir = originConfigDir
-        self.previousService = previousService
-        self.targetService = targetService
-        self.phase = phase
-        self.wasLoaded = wasLoaded
-        self.wasRunning = wasRunning
-        self.previousPlistBase64 = previousPlistBase64
-        self.plistWritten = plistWritten
-        self.bootstrapAttempted = bootstrapAttempted
-        self.survivingPIDs = survivingPIDs
-        self.forceTokenId = forceTokenId
-    }
-
-    func advancing(
-        phase: TransitionPhase,
-        targetService: ServiceDefinition? = nil,
-        plistWritten: Bool? = nil,
-        bootstrapAttempted: Bool? = nil,
-        survivingPIDs: [Int32]? = nil,
-        forceTokenId: String? = nil
-    ) -> TransitionSnapshot {
-        TransitionSnapshot(
-            operationId: operationId,
-            direction: direction,
-            serviceId: serviceId,
-            targetLabel: targetLabel,
-            targetPlistPath: targetPlistPath,
-            originConfigDir: originConfigDir,
-            previousService: previousService,
-            targetService: targetService ?? self.targetService,
-            phase: phase,
-            wasLoaded: wasLoaded,
-            wasRunning: wasRunning,
-            previousPlistBase64: previousPlistBase64,
-            plistWritten: plistWritten ?? self.plistWritten,
-            bootstrapAttempted: bootstrapAttempted ?? self.bootstrapAttempted,
-            survivingPIDs: survivingPIDs ?? self.survivingPIDs,
-            forceTokenId: forceTokenId ?? self.forceTokenId
-        )
-    }
-}
-
-public struct LaunchdOwnerMarker: Sendable, Codable, Equatable {
-    public let operationId: String
-    public let serviceId: String
-    public let targetLabel: String
-    public let originConfigDir: String
-    public let targetPlistPath: String
-    public let plistSHA256: String?
-
-    public init(
-        operationId: String,
-        serviceId: String,
-        targetLabel: String,
-        originConfigDir: String,
-        targetPlistPath: String,
-        plistSHA256: String? = nil
-    ) {
-        self.operationId = operationId
-        self.serviceId = serviceId
-        self.targetLabel = targetLabel
-        self.originConfigDir = originConfigDir
-        self.targetPlistPath = targetPlistPath
-        self.plistSHA256 = plistSHA256
-    }
-}
-
-public struct PromoteOptions: Sendable, Equatable {
-    public let explicitLabel: String?
-    public let takeover: Bool
-    public let noStart: Bool
-    public let dryRun: Bool
-
-    public init(
-        explicitLabel: String? = nil,
-        takeover: Bool = false,
-        noStart: Bool = false,
-        dryRun: Bool = false
-    ) {
-        self.explicitLabel = explicitLabel
-        self.takeover = takeover
-        self.noStart = noStart
-        self.dryRun = dryRun
-    }
-}
-
 public enum PromoteOutcome: Sendable, Equatable {
     case dryRun(label: String, plistPath: String, plistXML: String)
     case promoted(service: ServiceDefinition, label: String, plistPath: String, started: Bool)
@@ -231,6 +90,23 @@ extension LaunchAgentManager {
         )
     }
 
+    func ensureOwnsTransitionArtifacts(serviceId: String, label: String, operationId: String) throws {
+        let txURL = paths.transitionURL(for: serviceId)
+        let markerURL = paths.launchdOwnerMarkerURL(forLabel: label)
+        guard let txData = try? Data(contentsOf: txURL),
+              let tx = try? JSONDecoder().decode(TransitionSnapshot.self, from: txData),
+              tx.operationId == operationId,
+              let markerData = try? Data(contentsOf: markerURL),
+              let marker = try? JSONDecoder().decode(LaunchdOwnerMarker.self, from: markerData),
+              marker.operationId == operationId,
+              marker.originConfigDir == paths.configDir.path else {
+            throw LoftError(
+                code: .indeterminate,
+                message: "Transition ownership for '\(label)' changed concurrently; aborting."
+            )
+        }
+    }
+
     func stopExistingForPromote(
         service: ServiceDefinition,
         stateReport: ServiceStateReport,
@@ -238,42 +114,81 @@ extension LaunchAgentManager {
         config: TerminationConfig
     ) async throws {
         let stoppingTx = transition.advancing(phase: .stoppingOld)
-        try persistTransitionSnapshot(stoppingTx)
-        let dummy = ServiceGroup(projectKey: service.id, section: .services, title: service.name, isOwnProject: true)
-        let markedStopping = service.mode == .loft
-        if markedStopping {
-            try? runner.markStopping(serviceId: service.id)
+        try withServiceAndLaunchdLock(serviceId: service.id, label: transition.targetLabel) {
+            try ensureOwnsTransitionArtifacts(
+                serviceId: service.id,
+                label: transition.targetLabel,
+                operationId: transition.operationId
+            )
+            try persistTransitionSnapshot(stoppingTx)
         }
-        let outcome: CloseOutcome
+        let dummy = ServiceGroup(projectKey: service.id, section: .services, title: service.name, isOwnProject: true)
+        let stopLease: StopLease? = service.mode == .loft
+            ? (try? runner.markStopping(serviceId: service.id, matchingTrees: stateReport.matchedTrees))
+            : nil
+        let outcome = try await runStopForPromote(
+            dummy: dummy,
+            service: service,
+            trees: stateReport.matchedTrees,
+            config: config,
+            lease: stopLease
+        )
+        try handlePromoteStopOutcome(outcome, stoppingTx: stoppingTx, service: service, lease: stopLease)
+    }
+
+    private func runStopForPromote(
+        dummy: ServiceGroup,
+        service: ServiceDefinition,
+        trees: [ProcessTree],
+        config: TerminationConfig,
+        lease: StopLease?
+    ) async throws -> CloseOutcome {
         do {
-            outcome = try await terminator.stop(
+            return try await terminator.stop(
                 group: dummy,
-                trees: stateReport.matchedTrees,
+                trees: trees,
                 scope: .tree,
                 targetLabel: "id:\(service.id)",
                 config: config
             )
         } catch {
-            if markedStopping { try? runner.restoreRunningIfStopping(serviceId: service.id) }
+            runner.finalizeStopping(lease: lease, stopped: false)
             throw error
         }
+    }
+
+    private func handlePromoteStopOutcome(
+        _ outcome: CloseOutcome,
+        stoppingTx: TransitionSnapshot,
+        service: ServiceDefinition,
+        lease: StopLease?
+    ) throws {
         switch outcome {
-        case .stopped, .dryRun:
-            try? FileManager.default.removeItem(at: paths.pidStateURL(for: service.id))
+        case .stopped:
+            runner.finalizeStopping(lease: lease, stopped: true)
+        case .dryRun:
+            runner.finalizeStopping(lease: lease, stopped: false)
         case let .portReassigned(port, ownerPIDs):
-            if markedStopping { try? runner.restoreRunningIfStopping(serviceId: service.id) }
+            runner.finalizeStopping(lease: lease, stopped: false)
             throw LoftError(
                 code: .portReassigned,
                 message: "Port \(port) reassigned to pid(s) \(ownerPIDs) during promote stop."
             )
         case let .gracefulTimeout(token, survivingPIDs):
-            if markedStopping { try? runner.restoreRunningIfStopping(serviceId: service.id) }
+            runner.finalizeStopping(lease: lease, stopped: false)
             let updated = stoppingTx.advancing(
                 phase: .stoppingOld,
                 survivingPIDs: survivingPIDs,
                 forceTokenId: token.tokenId
             )
-            try persistTransitionSnapshot(updated)
+            try withServiceAndLaunchdLock(serviceId: service.id, label: stoppingTx.targetLabel) {
+                try ensureOwnsTransitionArtifacts(
+                    serviceId: service.id,
+                    label: stoppingTx.targetLabel,
+                    operationId: stoppingTx.operationId
+                )
+                try persistTransitionSnapshot(updated)
+            }
             throw LoftError(
                 code: .gracefulTimeout,
                 message: "Graceful stop timed out (forceToken=\(token.tokenId), surviving=\(survivingPIDs))."
@@ -293,6 +208,11 @@ extension LaunchAgentManager {
         )
         let plistDigest = sha256Hex(spec.plistData)
         try withServiceAndLaunchdLock(serviceId: spec.service.id, label: spec.label) {
+            try ensureOwnsTransitionArtifacts(
+                serviceId: spec.service.id,
+                label: spec.label,
+                operationId: spec.transition.operationId
+            )
             try writeExclusivePlist(spec.plistData, to: spec.plistURL)
             var currentTx = spec.transition.advancing(
                 phase: .plistWritten,
@@ -375,16 +295,19 @@ extension LaunchAgentManager {
         return clean
     }
 
-    func clearTransitionArtifacts(serviceId: String, label: String, operationId: String? = nil) {
-        try? FileManager.default.removeItem(at: paths.transitionURL(for: serviceId))
-        let markerURL = paths.launchdOwnerMarkerURL(forLabel: label)
-        if let operationId,
-           let data = try? Data(contentsOf: markerURL),
-           let marker = try? JSONDecoder().decode(LaunchdOwnerMarker.self, from: data),
-           marker.operationId != operationId {
-            return
+    func clearTransitionArtifacts(serviceId: String, label: String, operationId: String) {
+        let txURL = paths.transitionURL(for: serviceId)
+        if let txData = try? Data(contentsOf: txURL),
+           let tx = try? JSONDecoder().decode(TransitionSnapshot.self, from: txData),
+           tx.operationId == operationId {
+            try? FileManager.default.removeItem(at: txURL)
         }
-        try? FileManager.default.removeItem(at: markerURL)
+        let markerURL = paths.launchdOwnerMarkerURL(forLabel: label)
+        if let markerData = try? Data(contentsOf: markerURL),
+           let marker = try? JSONDecoder().decode(LaunchdOwnerMarker.self, from: markerData),
+           marker.operationId == operationId {
+            try? FileManager.default.removeItem(at: markerURL)
+        }
     }
 
     func archiveOrDeleteOwnedPlist(

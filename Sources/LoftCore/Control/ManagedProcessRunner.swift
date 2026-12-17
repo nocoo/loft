@@ -1,6 +1,20 @@
 import Darwin
 import Foundation
 
+public struct StopLease: Sendable, Equatable {
+    public let serviceId: String
+    public let generation: Int
+    public let pid: Int32
+    public let startTimeEpochUs: Int64
+
+    public init(serviceId: String, generation: Int, pid: Int32, startTimeEpochUs: Int64) {
+        self.serviceId = serviceId
+        self.generation = generation
+        self.pid = pid
+        self.startTimeEpochUs = startTimeEpochUs
+    }
+}
+
 public struct SpawnRequest: Sendable, Equatable {
     public let executablePath: String
     public let arguments: [String]
@@ -146,41 +160,65 @@ public struct ManagedProcessRunner: Sendable {
         return try JSONDecoder().decode(RuntimePidState.self, from: data)
     }
 
-    public func markStopping(serviceId: String) throws {
+    @discardableResult
+    public func markStopping(serviceId: String, matchingTrees: [ProcessTree]? = nil) throws -> StopLease? {
         try FileLock.withLock(at: paths.serviceLockURL(for: serviceId)) {
             guard var current = try readPidState(serviceId: serviceId),
-                  current.state == .running || current.state == .stopping else {
-                return
+                  current.state == .running || current.state == .stopping,
+                  let pid = current.pid,
+                  let startTime = current.startTimeEpochUs else {
+                return nil
+            }
+            if let trees = matchingTrees,
+               !trees.contains(where: { $0.root.pid == pid && $0.root.startTimeEpochUs == startTime }) {
+                return nil
             }
             current.state = .stopping
             try writePidState(current, serviceId: serviceId)
+            return StopLease(
+                serviceId: serviceId,
+                generation: current.generation,
+                pid: pid,
+                startTimeEpochUs: startTime
+            )
         }
     }
 
-    public func restoreRunningIfStopping(serviceId: String) throws {
-        try FileLock.withLock(at: paths.serviceLockURL(for: serviceId)) {
-            guard var current = try readPidState(serviceId: serviceId), current.state == .stopping else {
+    public func restoreRunningIfStopping(lease: StopLease) throws {
+        try FileLock.withLock(at: paths.serviceLockURL(for: lease.serviceId)) {
+            guard var current = try readPidState(serviceId: lease.serviceId),
+                  current.state == .stopping,
+                  current.generation == lease.generation,
+                  current.pid == lease.pid,
+                  current.startTimeEpochUs == lease.startTimeEpochUs else {
                 return
             }
-            if let pid = current.pid, let live = identityChecker.liveIdentity(pid: pid),
-               live.startTimeEpochUs == current.startTimeEpochUs {
+            if let live = identityChecker.liveIdentity(pid: lease.pid),
+               live.startTimeEpochUs == lease.startTimeEpochUs {
                 current.state = .running
-                try writePidState(current, serviceId: serviceId)
+                try writePidState(current, serviceId: lease.serviceId)
             } else {
-                try? FileManager.default.removeItem(at: paths.pidStateURL(for: serviceId))
+                try? FileManager.default.removeItem(at: paths.pidStateURL(for: lease.serviceId))
             }
         }
     }
 
-    public func finalizeStopping(serviceId: String, stopped: Bool) {
+    public func finalizeStopping(lease: StopLease?, stopped: Bool) {
+        guard let lease else { return }
         if stopped {
-            try? FileLock.withLock(at: paths.serviceLockURL(for: serviceId)) {
-                if (try? readPidState(serviceId: serviceId))?.state == .stopping {
-                    try? FileManager.default.removeItem(at: paths.pidStateURL(for: serviceId))
+            try? FileLock.withLock(at: paths.serviceLockURL(for: lease.serviceId)) {
+                guard let current = try? readPidState(serviceId: lease.serviceId),
+                      current.state == .stopping,
+                      current.generation == lease.generation,
+                      current.pid == lease.pid,
+                      current.startTimeEpochUs == lease.startTimeEpochUs,
+                      identityChecker.liveIdentity(pid: lease.pid)?.startTimeEpochUs != lease.startTimeEpochUs else {
+                    return
                 }
+                try? FileManager.default.removeItem(at: paths.pidStateURL(for: lease.serviceId))
             }
         } else {
-            try? restoreRunningIfStopping(serviceId: serviceId)
+            try? restoreRunningIfStopping(lease: lease)
         }
     }
 

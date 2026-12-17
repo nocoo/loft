@@ -73,11 +73,11 @@ extension CLIApplication {
             return earlyResult
         }
         let hit = prepared.hit
-        let markedSvcID = (!opts.dryRun && opts.singlePid == nil && hit.serviceDefinition?.mode == .loft)
-            ? hit.serviceDefinition?.id : nil
-        if let svcID = markedSvcID {
-            try? context.runner.markStopping(serviceId: svcID)
-        }
+        let stopLease: StopLease? = (!opts.dryRun && opts.singlePid == nil && hit.serviceDefinition?.mode == .loft)
+            ? hit.serviceDefinition.flatMap {
+                try? context.runner.markStopping(serviceId: $0.id, matchingTrees: hit.trees)
+            }
+            : nil
 
         let scope: CloseScope = opts.singlePid.map { .singlePid($0) } ?? .tree
         let outcome: CloseOutcome
@@ -92,13 +92,11 @@ extension CLIApplication {
                 dryRun: opts.dryRun
             )
         } catch {
-            if let svcID = markedSvcID { context.runner.finalizeStopping(serviceId: svcID, stopped: false) }
+            context.runner.finalizeStopping(lease: stopLease, stopped: false)
             throw error
         }
-        if let svcID = markedSvcID {
-            let didStop: Bool = if case .stopped = outcome { true } else { false }
-            context.runner.finalizeStopping(serviceId: svcID, stopped: didStop)
-        }
+        let didStop: Bool = if case .stopped = outcome { true } else { false }
+        context.runner.finalizeStopping(lease: stopLease, stopped: didStop)
         return try formatStopOutcome(outcome, json: json, date: context.clock.nowDate())
     }
 

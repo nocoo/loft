@@ -55,9 +55,13 @@ extension LaunchAgentManager {
 
     private func checkOwnershipConflict(snapshot: TransitionSnapshot) -> TransitionReconcileResult? {
         let markerURL = paths.launchdOwnerMarkerURL(forLabel: snapshot.targetLabel)
-        guard FileManager.default.fileExists(atPath: markerURL.path),
-              let marker = try? JSONDecoder().decode(LaunchdOwnerMarker.self, from: Data(contentsOf: markerURL)) else {
-            return nil
+        guard FileManager.default.fileExists(atPath: markerURL.path) else { return nil }
+        guard let data = try? Data(contentsOf: markerURL),
+              let marker = try? JSONDecoder().decode(LaunchdOwnerMarker.self, from: data) else {
+            return .partialRecovery(
+                serviceId: snapshot.serviceId,
+                message: "Ownership marker for '\(snapshot.targetLabel)' is corrupt or unreadable."
+            )
         }
         if marker.operationId != snapshot.operationId || marker.originConfigDir != paths.configDir.path {
             return .partialRecovery(

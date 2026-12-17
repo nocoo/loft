@@ -170,10 +170,9 @@ extension CLIApplication {
         context: CLIRuntimeContext
     ) async throws {
         let dummy = ServiceGroup(projectKey: service.id, section: .services, title: service.name, isOwnProject: true)
-        let marked = service.mode == .loft
-        if marked {
-            try? context.runner.markStopping(serviceId: service.id)
-        }
+        let stopLease: StopLease? = service.mode == .loft
+            ? (try? context.runner.markStopping(serviceId: service.id, matchingTrees: report.matchedTrees))
+            : nil
         let outcome: CloseOutcome
         do {
             outcome = try await context.terminator.stop(
@@ -184,17 +183,19 @@ extension CLIApplication {
                 config: config.termination
             )
         } catch {
-            if marked { context.runner.finalizeStopping(serviceId: service.id, stopped: false) }
+            context.runner.finalizeStopping(lease: stopLease, stopped: false)
             throw error
         }
         switch outcome {
-        case .stopped, .dryRun:
-            if marked { context.runner.finalizeStopping(serviceId: service.id, stopped: true) }
+        case .stopped:
+            context.runner.finalizeStopping(lease: stopLease, stopped: true)
+        case .dryRun:
+            context.runner.finalizeStopping(lease: stopLease, stopped: false)
         case let .portReassigned(port, owners):
-            if marked { context.runner.finalizeStopping(serviceId: service.id, stopped: false) }
+            context.runner.finalizeStopping(lease: stopLease, stopped: false)
             throw LoftError(code: .portReassigned, message: "Port \(port) reassigned to pid(s) \(owners).")
         case let .gracefulTimeout(token, _):
-            if marked { context.runner.finalizeStopping(serviceId: service.id, stopped: false) }
+            context.runner.finalizeStopping(lease: stopLease, stopped: false)
             throw LoftError(
                 code: .gracefulTimeout,
                 message: "Graceful stop timed out (forceToken=\(token.tokenId))."

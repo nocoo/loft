@@ -109,8 +109,9 @@ extension LoftViewModel {
         service: ServiceDefinition?,
         singlePid: Int32?
     ) async throws -> CloseOutcome {
-        let markedSvcID = (service?.mode == .loft && singlePid == nil) ? service?.id : nil
-        if let svcID = markedSvcID { try? context.runner.markStopping(serviceId: svcID) }
+        let stopLease: StopLease? = (service?.mode == .loft && singlePid == nil)
+            ? service.flatMap { try? context.runner.markStopping(serviceId: $0.id, matchingTrees: group.trees) }
+            : nil
         let label = service.map { "id:\($0.id)" } ?? group.projectKey
         let scope: CloseScope = singlePid.map { .singlePid($0) } ?? .tree
         let outcome: CloseOutcome
@@ -123,13 +124,11 @@ extension LoftViewModel {
                 config: config.termination
             )
         } catch {
-            if let svcID = markedSvcID { context.runner.finalizeStopping(serviceId: svcID, stopped: false) }
+            context.runner.finalizeStopping(lease: stopLease, stopped: false)
             throw error
         }
-        if let svcID = markedSvcID {
-            let didStop: Bool = if case .stopped = outcome { true } else { false }
-            context.runner.finalizeStopping(serviceId: svcID, stopped: didStop)
-        }
+        let didStop: Bool = if case .stopped = outcome { true } else { false }
+        context.runner.finalizeStopping(lease: stopLease, stopped: didStop)
         return outcome
     }
 
