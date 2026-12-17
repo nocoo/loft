@@ -125,34 +125,13 @@ final class LoginItemService {
             } catch {
                 return .failure(LoftError(code: .runtimeError, message: error.localizedDescription))
             }
-        case let .loftOwned(path, dest):
-            if canonicalPath(dest) == canonicalPath(embeddedCLI) { return .success(path) }
-            return replaceOwnedSymlink(at: path, destination: embeddedCLI)
+        case .loftOwned(let path, _):
+            return .success(path)
         case .foreignSymlink, .conflictFile, .conflictDirectory, .inspectionFailed:
             return .failure(LoftError(
                 code: .runtimeError,
                 message: "\(current.summaryText). Remove or move it manually before linking Loft."
             ))
-        }
-    }
-
-    private static func replaceOwnedSymlink(at linkPath: String, destination: String) -> Result<String, LoftError> {
-        var st = stat()
-        guard lstat(linkPath, &st) == 0, (st.st_mode & S_IFMT) == S_IFLNK else {
-            return .failure(LoftError(code: .runtimeError, message: "Target changed before symlink replacement."))
-        }
-        let tempPath = "\(linkPath).tmp.\(UUID().uuidString.prefix(8))"
-        do {
-            try FileManager.default.createSymbolicLink(atPath: tempPath, withDestinationPath: destination)
-            if Darwin.rename(tempPath, linkPath) != 0 {
-                let err = POSIXError(POSIXErrorCode(rawValue: errno) ?? .EACCES)
-                try? FileManager.default.removeItem(atPath: tempPath)
-                return .failure(LoftError(code: .runtimeError, message: err.localizedDescription))
-            }
-            return .success(linkPath)
-        } catch {
-            try? FileManager.default.removeItem(atPath: tempPath)
-            return .failure(LoftError(code: .runtimeError, message: error.localizedDescription))
         }
     }
 

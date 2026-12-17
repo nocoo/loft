@@ -142,6 +142,16 @@ public struct AlertRuleConfig: Sendable, Codable, Equatable {
         self.desktopNotifications = desktopNotifications
         self.notifyCooldownMinutes = notifyCooldownMinutes
     }
+
+    public static func memoryStepperBounds(
+        warnMB: Int,
+        criticalMB: Int
+    ) -> (warn: ClosedRange<Int>, critical: ClosedRange<Int>) {
+        let warnUpper = max(32768, warnMB)
+        let critLower = max(warnMB, 256)
+        let critUpper = max(32768, max(critLower, criticalMB))
+        return (256...warnUpper, critLower...critUpper)
+    }
 }
 
 public struct TerminationConfig: Sendable, Codable, Equatable {

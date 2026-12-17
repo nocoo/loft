@@ -6,13 +6,14 @@ struct ServiceStatusPresentation {
     let tint: Color
     let canStart: Bool
     let canStop: Bool
+    let canRestart: Bool
     let canTakeover: Bool
     let needsAttention: Bool
 
     static func resolve(state: ServiceRuntimeState?, hasSnapshot: Bool) -> ServiceStatusPresentation {
         switch state {
         case .runningManaged:
-            return Self.initPresentation("Running", LoftTheme.mint, stop: true)
+            return Self.initPresentation("Running", LoftTheme.mint, stop: true, restart: true)
         case .runningExternal:
             return Self.initPresentation("External", LoftTheme.cobalt, stop: true, takeover: true)
         case .portConflict:
@@ -20,12 +21,13 @@ struct ServiceStatusPresentation {
         case .ambiguous:
             return Self.initPresentation("Ambiguous", LoftTheme.amber, attention: true)
         case .stopped:
-            return Self.initPresentation("Stopped", LoftTheme.inkTertiary, start: true)
+            return Self.initPresentation("Stopped", LoftTheme.inkTertiary, start: true, restart: true)
         case .none:
             return Self.initPresentation(
                 hasSnapshot ? "Stopped" : "Scanning…",
                 LoftTheme.inkTertiary,
-                start: hasSnapshot
+                start: hasSnapshot,
+                restart: hasSnapshot
             )
         }
     }
@@ -35,6 +37,7 @@ struct ServiceStatusPresentation {
         _ tint: Color,
         start: Bool = false,
         stop: Bool = false,
+        restart: Bool = false,
         takeover: Bool = false,
         attention: Bool = false
     ) -> ServiceStatusPresentation {
@@ -43,6 +46,7 @@ struct ServiceStatusPresentation {
             tint: tint,
             canStart: start,
             canStop: stop,
+            canRestart: restart,
             canTakeover: takeover,
             needsAttention: attention
         )

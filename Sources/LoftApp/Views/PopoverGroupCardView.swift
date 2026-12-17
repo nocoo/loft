@@ -146,11 +146,12 @@ struct PopoverGroupCardView: View {
                     Button("Start Service") { Task { await viewModel.startService(id: svc.id) } }
                 } else if status.canStop {
                     Button("View Logs") { onOpenLogs(svc) }
-                    Button("Restart Service") { Task { await viewModel.restartService(id: svc.id) } }
                     if status.canTakeover {
                         Button("Takeover & Restart") {
                             Task { await viewModel.restartService(id: svc.id, takeover: true) }
                         }
+                    } else if status.canRestart {
+                        Button("Restart Service") { Task { await viewModel.restartService(id: svc.id) } }
                     }
                     Button("Stop Service") { Task { await viewModel.stopGroup(group) } }
                         .disabled(isStopping)

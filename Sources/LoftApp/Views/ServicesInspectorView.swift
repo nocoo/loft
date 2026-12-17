@@ -232,15 +232,20 @@ private struct ServiceInspectorDetailView: View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 6) {
                 primaryActionButton(status: status)
-                Button("Restart") { Task { await viewModel.restartService(id: service.id) } }
-                    .buttonStyle(.bordered)
+                secondaryRestartButton(status: status)
                 modeSwitchButton
                 removeButton
             }
             HStack(spacing: 6) {
                 primaryActionButton(status: status)
                 Menu {
-                    Button("Restart") { Task { await viewModel.restartService(id: service.id) } }
+                    if status.canTakeover {
+                        Button("Takeover & Restart") {
+                            Task { await viewModel.restartService(id: service.id, takeover: true) }
+                        }
+                    } else if status.canRestart {
+                        Button("Restart") { Task { await viewModel.restartService(id: service.id) } }
+                    }
                     if service.mode == .loft {
                         Button("Promote to LaunchAgent") { Task { await viewModel.promoteService(id: service.id) } }
                     } else {
@@ -265,10 +270,6 @@ private struct ServiceInspectorDetailView: View {
             Button("Stop") { Task { await viewModel.stopGroup(group) } }
                 .buttonStyle(.bordered)
                 .tint(LoftTheme.coral)
-        } else if status.canTakeover {
-            Button("Takeover") { Task { await viewModel.restartService(id: service.id, takeover: true) } }
-                .buttonStyle(.borderedProminent)
-                .tint(LoftTheme.amber)
         } else if status.needsAttention {
             Button("Refresh") { Task { await viewModel.refreshNow(forceLaunchd: true, forceCaddy: true) } }
                 .buttonStyle(.borderedProminent)
@@ -278,6 +279,20 @@ private struct ServiceInspectorDetailView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(LoftTheme.cobalt)
                 .disabled(!status.canStart)
+        }
+    }
+
+    @ViewBuilder
+    private func secondaryRestartButton(status: ServiceStatusPresentation) -> some View {
+        if status.canTakeover {
+            Button("Takeover & Restart") {
+                Task { await viewModel.restartService(id: service.id, takeover: true) }
+            }
+            .buttonStyle(.bordered)
+            .tint(LoftTheme.amber)
+        } else if status.canRestart {
+            Button("Restart") { Task { await viewModel.restartService(id: service.id) } }
+                .buttonStyle(.bordered)
         }
     }
 

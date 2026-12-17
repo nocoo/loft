@@ -197,9 +197,10 @@ struct SettingsView: View {
     }
 
     private var samplingAndAlertsCard: some View {
-        let warnUpper = max(32768, viewModel.config.alerts.memoryWarnMB)
-        let critLower = max(viewModel.config.alerts.memoryWarnMB, 256)
-        let critUpper = max(32768, max(critLower, viewModel.config.alerts.memoryCriticalMB))
+        let bounds = AlertRuleConfig.memoryStepperBounds(
+            warnMB: viewModel.config.alerts.memoryWarnMB,
+            criticalMB: viewModel.config.alerts.memoryCriticalMB
+        )
         return LoftBentoCard(padding: 14) {
             VStack(alignment: .leading, spacing: 10) {
                 sectionTitle("Sampling & Memory Alerts", icon: "waveform.path.ecg")
@@ -232,7 +233,7 @@ struct SettingsView: View {
                             }
                         }
                     ),
-                    in: 256...warnUpper,
+                    in: bounds.warn,
                     step: 256
                 )
                 Stepper(
@@ -245,7 +246,7 @@ struct SettingsView: View {
                             }
                         }
                     ),
-                    in: critLower...critUpper,
+                    in: bounds.critical,
                     step: 256
                 )
                 Toggle("Desktop Notifications", isOn: Binding(

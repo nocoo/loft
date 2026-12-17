@@ -107,14 +107,9 @@ struct PortsDashboardView: View {
     private var caddyIngressCard: some View {
         let status = caddyBadgeInfo()
         let caddy = viewModel.snapshot?.caddyStatus ?? CaddyStatus()
-        let hasValidSnapshot = (viewModel.telemetryReadiness == .ready || viewModel.telemetryReadiness == .stale)
-            && viewModel.config.caddy.enabled
+        let readyOrStale = viewModel.telemetryReadiness == .ready || viewModel.telemetryReadiness == .stale
+        let hasValidSnapshot = readyOrStale && viewModel.config.caddy.enabled
         let routeText = hasValidSnapshot && caddy.reachable ? "\(caddy.routeCount)" : "—"
-        let footerText: String = {
-            if !viewModel.config.caddy.enabled { return "Caddy discovery disabled" }
-            if !hasValidSnapshot { return "Waiting for telemetry scan" }
-            return "Port 443 \(caddy.listening443 ? "listening" : "inactive")"
-        }()
         return LoftBentoCard(padding: 11) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
@@ -136,7 +131,7 @@ struct PortsDashboardView: View {
                     }
                 }
                 .buttonStyle(.plain)
-                Text(footerText)
+                Text(caddyCardFooter(caddy: caddy))
                     .font(.system(size: 10.5))
                     .foregroundStyle(LoftTheme.inkTertiary)
                     .lineLimit(1)
@@ -144,11 +139,18 @@ struct PortsDashboardView: View {
         }
     }
 
+    private func caddyCardFooter(caddy: CaddyStatus) -> String {
+        if !viewModel.config.caddy.enabled { return "Caddy discovery disabled" }
+        switch viewModel.telemetryReadiness {
+        case .loading: return "Checking Caddy Admin API…"
+        case .failed: return "Scan failed — Caddy status unknown"
+        case .stale: return "Stale · Port 443 \(caddy.listening443 ? "listening" : "inactive")"
+        case .ready: return "Port 443 \(caddy.listening443 ? "listening" : "inactive")"
+        }
+    }
+
     private var alertsSummaryCard: some View {
-        let count = viewModel.allAlerts.count
-        let tint = count == 0 ? LoftTheme.mint : (viewModel.hasCriticalAlert ? LoftTheme.coral : LoftTheme.amber)
-        let badgeLabel = viewModel.telemetryReadiness == .stale ? "Stale"
-            : (count == 0 ? "Clear" : (viewModel.hasCriticalAlert ? "Critical" : "Warning"))
+        let info = alertCardPresentation()
         return LoftBentoCard(padding: 11) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
@@ -156,25 +158,70 @@ struct PortsDashboardView: View {
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(LoftTheme.inkSecondary)
                     Spacer()
-                    LoftStatusBadge(
-                        text: badgeLabel,
-                        tint: viewModel.telemetryReadiness == .stale ? LoftTheme.amber : tint
-                    )
+                    LoftStatusBadge(text: info.badge, tint: info.tint)
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text(viewModel.snapshot == nil ? "—" : "\(count)")
+                    Text(info.valueText)
                         .font(.system(size: 22, weight: .semibold, design: .rounded))
                         .monospacedDigit()
-                        .foregroundStyle(count == 0 ? LoftTheme.inkPrimary : tint)
+                        .foregroundStyle(info.valueColor)
                     Text("active")
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(LoftTheme.inkSecondary)
                 }
-                Text(viewModel.allAlerts.first?.message ?? "No threshold or conflict alerts")
+                Text(info.footer)
                     .font(.system(size: 10.5))
                     .foregroundStyle(LoftTheme.inkTertiary)
                     .lineLimit(1)
             }
+        }
+    }
+
+    private struct AlertCardPresentation {
+        let badge: String
+        let tint: Color
+        let valueText: String
+        let valueColor: Color
+        let footer: String
+    }
+
+    private func alertCardPresentation() -> AlertCardPresentation {
+        let count = viewModel.allAlerts.count
+        switch viewModel.telemetryReadiness {
+        case .loading:
+            return AlertCardPresentation(
+                badge: "Checking…",
+                tint: LoftTheme.cobalt,
+                valueText: "—",
+                valueColor: LoftTheme.inkPrimary,
+                footer: "Waiting for initial telemetry scan"
+            )
+        case .failed:
+            return AlertCardPresentation(
+                badge: "Unavailable",
+                tint: LoftTheme.coral,
+                valueText: "—",
+                valueColor: LoftTheme.inkPrimary,
+                footer: "Telemetry scan failed"
+            )
+        case .stale:
+            return AlertCardPresentation(
+                badge: "Stale",
+                tint: LoftTheme.amber,
+                valueText: "\(count)",
+                valueColor: count == 0 ? LoftTheme.inkPrimary : LoftTheme.amber,
+                footer: viewModel.allAlerts.first?.message ?? "Showing last snapshot"
+            )
+        case .ready:
+            let tint = count == 0 ? LoftTheme.mint : (viewModel.hasCriticalAlert ? LoftTheme.coral : LoftTheme.amber)
+            let badge = count == 0 ? "Clear" : (viewModel.hasCriticalAlert ? "Critical" : "Warning")
+            return AlertCardPresentation(
+                badge: badge,
+                tint: tint,
+                valueText: "\(count)",
+                valueColor: count == 0 ? LoftTheme.inkPrimary : tint,
+                footer: viewModel.allAlerts.first?.message ?? "No threshold or conflict alerts"
+            )
         }
     }
 
@@ -268,8 +315,10 @@ struct PortsDashboardView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
+}
 
-    private func cleanConfirmBanner(candidates: Int) -> some View {
+private extension PortsDashboardView {
+    func cleanConfirmBanner(candidates: Int) -> some View {
         HStack(spacing: 10) {
             Image(systemName: "sparkles").foregroundStyle(LoftTheme.amber)
             Text("Stop \(candidates) agent process tree(s) idle for more than 4 hours?")
@@ -286,7 +335,7 @@ struct PortsDashboardView: View {
         .background(LoftTheme.amber.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
-    private func noticeBanner(_ text: String) -> some View {
+    func noticeBanner(_ text: String) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "checkmark.circle.fill").foregroundStyle(LoftTheme.mint)
             Text(text).font(.system(size: 12, weight: .medium)).foregroundStyle(LoftTheme.inkPrimary)

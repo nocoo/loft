@@ -228,38 +228,97 @@ final class LoftViewModelRound3Tests: XCTestCase {
         XCTAssertEqual(vm.cleanStatusNotice, "Clean preview expired; preview again.")
     }
 
+    private func makeTree(pid: Int32, startUs: Int64) -> ProcessTree {
+        let node = ProcessNode(
+            pid: pid,
+            ppid: 1,
+            pgid: pid,
+            uid: 501,
+            startTimeEpochUs: startUs,
+            name: "sleep",
+            executablePath: "/bin/sleep",
+            commandLine: "/bin/sleep 10",
+            cwd: tmpDir.path,
+            footprintBytes: 100_000,
+            cpuPercent: 1.0,
+            listeningSockets: [],
+            role: .normal,
+            isLeaf: true
+        )
+        return ProcessTree(
+            root: node,
+            allNodes: [node],
+            totalFootprintBytes: 100_000,
+            totalCPUPercent: 1.0,
+            listeningSockets: [],
+            origin: OriginInfo(kind: .unknown, label: "CLI")
+        )
+    }
+
+    private func makeSharedGroup(
+        section: ServiceSection,
+        title: String,
+        isOwn: Bool,
+        tree: ProcessTree,
+        bytes: UInt64
+    ) -> ServiceGroup {
+        ServiceGroup(
+            projectKey: "repo:/workspace/shared",
+            section: section,
+            title: title,
+            isOwnProject: isOwn,
+            trees: [tree],
+            totalFootprintBytes: bytes
+        )
+    }
+
     @MainActor
     func testRound3DuplicateKeyDifferentSectionsAndLargeMemory() {
-        let vm = makeViewModel()
+        let clock = R3StubClock()
+        let vm = makeViewModel(clock: clock)
         var bigCfg = vm.config
         bigCfg.alerts.memoryWarnMB = 49_152
         bigCfg.alerts.memoryCriticalMB = 65_536
         XCTAssertNil(vm.saveConfig(bigCfg))
-        XCTAssertEqual(vm.config.alerts.memoryCriticalMB, 65_536)
+        let bounds = AlertRuleConfig.memoryStepperBounds(warnMB: 49_152, criticalMB: 65_536)
+        XCTAssertEqual(bounds.warn, 256...49_152)
+        XCTAssertEqual(bounds.critical, 49_152...65_536)
 
-        let devGroup = ServiceGroup(
-            projectKey: "repo:/workspace/shared",
-            section: .dev,
-            title: "Shared",
-            isOwnProject: true,
-            totalFootprintBytes: 100_000
+        let devTree = makeTree(pid: 901, startUs: 100)
+        let bgTree = makeTree(pid: 902, startUs: 200)
+        let locked = LockedTargetNode(
+            pid: 901,
+            startTimeEpochUs: 100,
+            uid: 501,
+            executablePath: "/bin/sleep",
+            listeningPorts: [],
+            name: "sleep"
         )
-        let bgGroup = ServiceGroup(
-            projectKey: "repo:/workspace/shared",
+        let token = ForceCloseToken(
+            savedTargetLabel: "repo:/workspace/shared",
+            scope: .tree,
+            survivingInstances: [locked],
+            expiresAtEpochSec: clock.nowDate().timeIntervalSince1970 + 30
+        )
+        vm.setForceToken(token, forKey: "repo:/workspace/shared")
+        let devGroup = makeSharedGroup(section: .dev, title: "Shared", isOwn: true, tree: devTree, bytes: 100_000)
+        let bgGroup = makeSharedGroup(
             section: .background,
             title: "Shared Bg",
-            isOwnProject: false,
-            totalFootprintBytes: 200_000
+            isOwn: false,
+            tree: bgTree,
+            bytes: 200_000
         )
-        XCTAssertTrue(vm.applySnapshot(ScanSnapshot(
+        let snap = ScanSnapshot(
             generation: 1,
             coverage: ScanCoverage(),
             groups: [devGroup, bgGroup],
             alerts: [],
             caddyStatus: CaddyStatus(),
             launchdAvailability: .available
-        )))
-        XCTAssertEqual(vm.snapshot?.groups.count, 2)
+        )
+        XCTAssertTrue(vm.applySnapshot(snap))
+        XCTAssertNotNil(vm.pendingForceTokens["repo:/workspace/shared"])
     }
 
     @MainActor
@@ -304,7 +363,7 @@ final class LoftViewModelRound3Tests: XCTestCase {
         let res = await vm.submitService(svc)
         if case let .failure(err) = res { XCTFail("Unexpected create error \(err)") }
         await vm.removeService(id: "ambig", unload: true, deletePlist: false)
-        XCTAssertNotNil(vm.actionError)
+        XCTAssertTrue(vm.actionError?.localizedCaseInsensitiveContains("ambiguous") == true)
         XCTAssertNotNil(vm.services.first { $0.id == "ambig" })
     }
 }
