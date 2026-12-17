@@ -97,7 +97,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     private func setupStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = item.button {
-            button.image = NSImage(systemSymbolName: "network", accessibilityDescription: "Loft")
+            button.image = NSImage(systemSymbolName: "square.stack.3d.up.fill", accessibilityDescription: "Loft")
             button.image?.isTemplate = true
             button.target = self
             button.action = #selector(togglePopover)
@@ -107,7 +107,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     }
 
     private func setupPopover() {
-        popover.contentSize = NSSize(width: 420, height: 580)
+        popover.contentSize = NSSize(width: 420, height: 640)
+        popover.animates = true
         popover.behavior = .transient
         popover.delegate = self
         let root = PopoverView(
@@ -238,7 +239,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         if viewModel.hasCriticalAlert {
             button.image = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: "Alert")
         } else {
-            button.image = NSImage(systemSymbolName: "network", accessibilityDescription: "Loft")
+            button.image = NSImage(systemSymbolName: "square.stack.3d.up.fill", accessibilityDescription: "Loft")
             button.image?.isTemplate = true
         }
     }

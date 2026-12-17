@@ -285,4 +285,71 @@ final class LoftViewModelTests: XCTestCase {
         await vm.demoteService(id: "app1", deletePlist: true)
         XCTAssertNotNil(vm.services.first)
     }
+
+    @MainActor
+    func testTelemetryRingBufferHealthScoreAndPopoverFilters() {
+        let vm = makeViewModel()
+        XCTAssertEqual(vm.healthScore, 100)
+        XCTAssertEqual(vm.healthLabel, "Optimal")
+        for gen in 1...25 {
+            XCTAssertTrue(vm.applySnapshot(makeTelemetrySnapshot(gen: gen)))
+        }
+
+        XCTAssertEqual(vm.memoryHistoryBytes.count, 20)
+        XCTAssertEqual(vm.cpuHistoryPercent.count, 20)
+        XCTAssertEqual(vm.totalActiveCPUPercent, 25.0)
+        XCTAssertEqual(vm.totalListeningPortCount, 1)
+        XCTAssertEqual(vm.peakFootprintBytes, 25_000_000)
+        XCTAssertEqual(vm.topCPUGroup?.title, "DevOne")
+        XCTAssertEqual(vm.healthScore, 75)
+        XCTAssertEqual(vm.healthLabel, "Attention")
+        XCTAssertEqual(vm.managedTotalCount, 0)
+        XCTAssertEqual(vm.managedRunningCount, 0)
+
+        for filter in PopoverFilter.allCases {
+            vm.selectedPopoverFilter = filter
+            XCTAssertFalse(filter.label.isEmpty)
+            XCTAssertGreaterThanOrEqual(vm.groupCount(for: filter), 0)
+            _ = vm.filteredAllGroups
+        }
+        vm.selectedPopoverFilter = .all
+        XCTAssertEqual(vm.filteredAllGroups.count, 2)
+        vm.selectedPopoverFilter = .dev
+        XCTAssertEqual(vm.filteredAllGroups.count, 1)
+    }
+
+    private func makeTelemetrySnapshot(gen: Int) -> ScanSnapshot {
+        let alert = AlertItem(
+            type: .sustainedHighCPU,
+            severity: gen == 25 ? .critical : .warning,
+            status: .active,
+            targetKey: "dev1",
+            title: "CPU",
+            message: "High"
+        )
+        let grp = ServiceGroup(
+            projectKey: "dev1",
+            section: .dev,
+            title: "DevOne",
+            isOwnProject: true,
+            totalFootprintBytes: UInt64(gen) * 1_000_000,
+            totalCPUPercent: Double(gen),
+            listeningSockets: [ListeningSocket(port: 3000, addresses: ["127.0.0.1"])]
+        )
+        let bg = ServiceGroup(
+            projectKey: "bg1",
+            section: .background,
+            title: "BgJob",
+            isOwnProject: false,
+            totalFootprintBytes: 500_000
+        )
+        return ScanSnapshot(
+            generation: gen,
+            coverage: ScanCoverage(),
+            groups: [grp, bg],
+            alerts: gen >= 24 ? [alert] : [],
+            caddyStatus: CaddyStatus(),
+            launchdAvailability: .available
+        )
+    }
 }

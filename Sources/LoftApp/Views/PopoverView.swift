@@ -6,158 +6,180 @@ struct PopoverView: View {
     let onOpenMainWindow: (MainWindowTab) -> Void
     let onOpenServiceLogs: (ServiceDefinition) -> Void
 
-    @State private var showBackground = false
-    @State private var showOtherPorts = false
-
     var body: some View {
-        VStack(spacing: 0) {
-            headerBar
-            Divider()
-            searchBar
-            if let actionErr = viewModel.actionError {
-                errorBanner(actionErr, dismissable: true)
-            } else if let scanErr = viewModel.scanError {
-                errorBanner(scanErr, dismissable: false)
-            }
-            if !viewModel.allAlerts.isEmpty {
-                alertBanner
-            }
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) {
-                    sectionBlock(title: "SERVICES", section: .services, collapsed: .constant(false))
-                    sectionBlock(
-                        title: "MY PROJECTS & DEV",
-                        section: .dev,
-                        collapsed: .constant(false),
-                        showClean: true
+        ZStack {
+            VisualEffectSurface(material: .popover, blendingMode: .behindWindow)
+            LoftTheme.canvasTint
+            VStack(spacing: 10) {
+                PopoverHeroHeaderView(viewModel: viewModel, onOpenMainWindow: onOpenMainWindow)
+                PopoverTelemetryGridView(viewModel: viewModel)
+                if let actionErr = viewModel.actionError {
+                    bannerRow(text: actionErr, tint: LoftTheme.coral, icon: "xmark.octagon.fill", dismissable: true)
+                } else if let scanErr = viewModel.scanError {
+                    bannerRow(text: scanErr, tint: LoftTheme.coral, icon: "xmark.octagon.fill", dismissable: false)
+                } else if let firstAlert = viewModel.allAlerts.first {
+                    let tint = viewModel.hasCriticalAlert ? LoftTheme.coral : LoftTheme.amber
+                    bannerRow(
+                        text: "\(viewModel.allAlerts.count) alert(s): \(firstAlert.message)",
+                        tint: tint,
+                        icon: "exclamationmark.triangle.fill",
+                        dismissable: false
                     )
-                    sectionBlock(title: "BACKGROUND · LAUNCHD", section: .background, collapsed: $showBackground)
-                    sectionBlock(title: "OTHER PORTS", section: .otherPorts, collapsed: $showOtherPorts)
                 }
-                .padding(12)
+                PopoverControlsBarView(viewModel: viewModel)
+                processTableCard
+                footerDock
             }
-            Divider()
-            caddyFooter
+            .padding(14)
         }
-        .frame(width: 420, height: 580)
+        .frame(width: 420, height: 640)
     }
 
-    private var headerBar: some View {
-        HStack {
-            Text("Loft")
-                .font(.headline)
-            let mem = CLIJSON.formatBytes(viewModel.activeTotalFootprintBytes)
-            Text("\(viewModel.activeDevAndServiceCount) active · \(mem)")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Spacer()
-            Button { onOpenMainWindow(.services) } label: { Image(systemName: "plus") }
-                .buttonStyle(.borderless)
-            Button { onOpenMainWindow(.allPorts) } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
-                .buttonStyle(.borderless)
-            Button { onOpenMainWindow(.settings) } label: { Image(systemName: "gearshape") }
-                .buttonStyle(.borderless)
+    private var processTableCard: some View {
+        let items = viewModel.filteredAllGroups
+        return LoftBentoCard(padding: 6) {
+            VStack(spacing: 0) {
+                HStack {
+                    Text("Processes & Ports")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(LoftTheme.inkSecondary)
+                    Spacer()
+                    Text("MEM")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(LoftTheme.inkTertiary)
+                        .frame(width: 64, alignment: .trailing)
+                    Text("CPU")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(LoftTheme.inkTertiary)
+                        .frame(width: 48, alignment: .trailing)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+
+                Divider().overlay(LoftTheme.dividerColor)
+
+                if viewModel.snapshot == nil {
+                    loadingState
+                } else if items.isEmpty {
+                    emptyState
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 2) {
+                            ForEach(items) { group in
+                                PopoverGroupCardView(
+                                    group: group,
+                                    viewModel: viewModel,
+                                    onOpenLogs: onOpenServiceLogs
+                                )
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+            }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .frame(maxHeight: .infinity)
     }
 
-    private var searchBar: some View {
-        TextField("Search project, port, domain, PID, or command...", text: $viewModel.searchText)
-            .textFieldStyle(.roundedBorder)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+    private var loadingState: some View {
+        VStack(spacing: 8) {
+            ProgressView().controlSize(.small)
+            Text("Scanning ports & process trees…")
+                .font(.system(size: 12))
+                .foregroundStyle(LoftTheme.inkTertiary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.vertical, 28)
     }
 
-    private func errorBanner(_ message: String, dismissable: Bool) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: "xmark.octagon.fill")
-                .foregroundStyle(.red)
-            Text(message)
-                .font(.caption)
+    private var emptyState: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "line.3.horizontal.decrease.circle")
+                .font(.system(size: 20))
+                .foregroundStyle(LoftTheme.inkTertiary)
+            let msg = viewModel.searchText.isEmpty
+                ? "No processes in this scope"
+                : "No matches for \"\(viewModel.searchText)\""
+            Text(msg)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(LoftTheme.inkSecondary)
+            if !viewModel.searchText.isEmpty || viewModel.selectedPopoverFilter != .all {
+                Button("Reset Filter") {
+                    viewModel.searchText = ""
+                    viewModel.selectedPopoverFilter = .all
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.vertical, 28)
+    }
+
+    private func bannerRow(text: String, tint: Color, icon: String, dismissable: Bool) -> some View {
+        HStack(spacing: 7) {
+            Image(systemName: icon)
+                .font(.system(size: 11.5))
+                .foregroundStyle(tint)
+            Text(text)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(LoftTheme.inkPrimary)
                 .lineLimit(2)
             Spacer()
             if dismissable {
-                Button { viewModel.dismissActionError() } label: { Image(systemName: "xmark") }
-                    .buttonStyle(.borderless)
-                    .font(.caption2)
+                Button { viewModel.dismissActionError() } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(LoftTheme.inkSecondary)
+                }
+                .buttonStyle(.plain)
+                .help("Dismiss Error")
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(Color.red.opacity(0.14))
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(tint.opacity(0.28), lineWidth: 0.75)
+        )
     }
 
-    private var alertBanner: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(viewModel.hasCriticalAlert ? .red : .orange)
-            Text("\(viewModel.allAlerts.count) alert(s): \(viewModel.allAlerts.first?.message ?? "")")
-                .font(.caption)
-                .lineLimit(1)
-            Spacer()
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background((viewModel.hasCriticalAlert ? Color.red : Color.orange).opacity(0.14))
-    }
-
-    private func sectionBlock(
-        title: String,
-        section: ServiceSection,
-        collapsed: Binding<Bool>,
-        showClean: Bool = false
-    ) -> some View {
-        let items = viewModel.filteredGroups(in: section)
-        let isSearching = !viewModel.searchText.trimmingCharacters(in: .whitespaces).isEmpty
-        let isCollapsible = section == .background || section == .otherPorts
-        let isExpanded = !isCollapsible || isSearching || collapsed.wrappedValue
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                if isCollapsible {
-                    Button { collapsed.wrappedValue.toggle() } label: {
-                        Label("\(title) (\(items.count))", systemImage: isExpanded ? "chevron.down" : "chevron.right")
-                            .font(.caption.bold())
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                } else {
-                    Text("\(title) (\(items.count))")
-                        .font(.caption.bold())
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                if showClean {
-                    Button("Clean Idle Agents") {
-                        Task { await viewModel.cleanIdleAgents(dryRun: false) }
-                    }
-                    .buttonStyle(.borderless)
-                    .font(.caption2)
-                }
-            }
-            if isExpanded {
-                ForEach(items) { group in
-                    PopoverGroupCardView(group: group, viewModel: viewModel, onOpenLogs: onOpenServiceLogs)
-                }
-            }
-        }
-    }
-
-    private var caddyFooter: some View {
+    private var footerDock: some View {
         let caddy = viewModel.snapshot?.caddyStatus ?? CaddyStatus()
-        return HStack(spacing: 6) {
-            Circle()
-                .fill(caddy.reachable ? Color.green : Color.secondary)
-                .frame(width: 8, height: 8)
-            Text(caddy.reachable ? "Caddy · \(caddy.routeCount) routes" : "Caddy offline")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Spacer()
-            Button("Routes") { onOpenMainWindow(.caddy) }
-                .buttonStyle(.borderless)
-                .font(.caption)
+        return LoftBentoCard(padding: 9, cornerRadius: 12) {
+            HStack(spacing: 8) {
+                Button { onOpenMainWindow(.caddy) } label: {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(caddy.reachable ? LoftTheme.mint : LoftTheme.inkTertiary)
+                            .frame(width: 7, height: 7)
+                        Text(caddy.reachable ? "Caddy · \(caddy.routeCount) routes" : "Caddy offline")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(LoftTheme.inkSecondary)
+                            .monospacedDigit()
+                    }
+                }
+                .buttonStyle(.plain)
+                Spacer()
+                Button {
+                    Task { await viewModel.cleanIdleAgents(dryRun: false) }
+                } label: {
+                    Label("Clean Idle", systemImage: "sparkles")
+                        .font(.system(size: 11, weight: .medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Clean idle coding-agent processes")
+
+                Button { onOpenMainWindow(.allPorts) } label: {
+                    Label("Dashboard", systemImage: "macwindow")
+                        .font(.system(size: 11, weight: .medium))
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(LoftTheme.cobalt)
+                .controlSize(.small)
+            }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
     }
 }

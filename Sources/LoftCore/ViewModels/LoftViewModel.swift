@@ -9,9 +9,12 @@ public final class LoftViewModel {
     public private(set) var services: [ServiceDefinition]
     public var searchText: String = ""
     public var sortOrder: SortOption
+    public var selectedPopoverFilter: PopoverFilter = .all
     public var expandedGroupKeys: Set<String> = []
     public private(set) var stoppingTargets: Set<String> = []
     public private(set) var pendingForceTokens: [String: ForceCloseToken] = [:]
+    public private(set) var memoryHistoryBytes: [UInt64] = []
+    public private(set) var cpuHistoryPercent: [Double] = []
     public var actionError: String?
     public var scanError: String?
     public var lastError: String? { actionError ?? scanError }
@@ -86,7 +89,7 @@ public final class LoftViewModel {
         return sortGroups(matches)
     }
 
-    private func groupMatchesQuery(_ group: ServiceGroup, query: String) -> Bool {
+    func groupMatchesQuery(_ group: ServiceGroup, query: String) -> Bool {
         if group.title.lowercased().contains(query) || group.projectKey.lowercased().contains(query) {
             return true
         }
@@ -128,6 +131,7 @@ public final class LoftViewModel {
         guard newSnapshot.generation > latestGeneration else { return false }
         latestGeneration = newSnapshot.generation
         snapshot = newSnapshot
+        appendTelemetrySample()
         let activeKeys = Set(newSnapshot.groups.map(\.projectKey))
         pendingForceTokens = pendingForceTokens.filter { activeKeys.contains($0.key) || !$0.value.consumed }
         let now = context.clock.nowDate()
@@ -216,5 +220,16 @@ public final class LoftViewModel {
 
     func setForceToken(_ token: ForceCloseToken?, forKey key: String) {
         if let token { pendingForceTokens[key] = token } else { pendingForceTokens.removeValue(forKey: key) }
+    }
+
+    private func appendTelemetrySample() {
+        memoryHistoryBytes.append(activeTotalFootprintBytes)
+        if memoryHistoryBytes.count > 20 {
+            memoryHistoryBytes.removeFirst(memoryHistoryBytes.count - 20)
+        }
+        cpuHistoryPercent.append(totalActiveCPUPercent)
+        if cpuHistoryPercent.count > 20 {
+            cpuHistoryPercent.removeFirst(cpuHistoryPercent.count - 20)
+        }
     }
 }
