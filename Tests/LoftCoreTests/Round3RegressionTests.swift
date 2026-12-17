@@ -204,6 +204,58 @@ final class Round3RegressionTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: plistURL.path))
     }
 
+    func testPromoteRejectsMismatchedTransitionOriginConfigDir() throws {
+        let mgr = LaunchAgentManager(
+            paths: paths,
+            executor: R3Launchctl(),
+            pathResolver: R3Resolver(),
+            uid: 501,
+            allowCustomProfileLaunchd: true
+        )
+        let store = ServiceStore(paths: paths)
+        let svc = ServiceDefinition(id: "org1", name: "ORG1", mode: .loft, cwd: tmpDir.path, command: ["bun"])
+        try store.create(svc)
+        let plistURL = paths.userLaunchAgentsDir.appendingPathComponent("com.loft.org1.plist")
+        let mismatchedTx = TransitionSnapshot(
+            operationId: "same-op",
+            direction: .promote,
+            serviceId: "org1",
+            targetLabel: "com.loft.org1",
+            targetPlistPath: plistURL.path,
+            originConfigDir: "/tmp/other-profile",
+            previousService: svc,
+            wasLoaded: false,
+            wasRunning: false
+        )
+        try mgr.persistTransitionSnapshot(mismatchedTx)
+        let marker = LaunchdOwnerMarker(
+            operationId: "same-op",
+            serviceId: "org1",
+            targetLabel: "com.loft.org1",
+            originConfigDir: paths.configDir.path,
+            targetPlistPath: plistURL.path
+        )
+        try AtomicFileWriter.write(
+            try JSONEncoder().encode(marker),
+            to: paths.launchdOwnerMarkerURL(forLabel: "com.loft.org1"),
+            permissions: 0o600
+        )
+        let spec = PromoteCommitSpec(
+            service: svc,
+            label: "com.loft.org1",
+            plistURL: plistURL,
+            plistData: Data("p".utf8),
+            keepAlive: false,
+            runAtLoad: false,
+            noStart: false,
+            transition: mismatchedTx
+        )
+        XCTAssertThrowsError(try mgr.commitPromoteTransaction(spec: spec, serviceStore: store)) { err in
+            XCTAssertEqual((err as? LoftError)?.code, .indeterminate)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: plistURL.path))
+    }
+
     func testPromoteMarksStoppingBeforeTerminate() async throws {
         let sig = R3SignalMock()
         let spawner = R3Spawner()

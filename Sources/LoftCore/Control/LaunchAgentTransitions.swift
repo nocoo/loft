@@ -96,6 +96,7 @@ extension LaunchAgentManager {
         guard let txData = try? Data(contentsOf: txURL),
               let tx = try? JSONDecoder().decode(TransitionSnapshot.self, from: txData),
               tx.operationId == operationId,
+              tx.originConfigDir == paths.configDir.path,
               let markerData = try? Data(contentsOf: markerURL),
               let marker = try? JSONDecoder().decode(LaunchdOwnerMarker.self, from: markerData),
               marker.operationId == operationId,
@@ -299,13 +300,15 @@ extension LaunchAgentManager {
         let txURL = paths.transitionURL(for: serviceId)
         if let txData = try? Data(contentsOf: txURL),
            let tx = try? JSONDecoder().decode(TransitionSnapshot.self, from: txData),
-           tx.operationId == operationId {
+           tx.operationId == operationId,
+           tx.originConfigDir == paths.configDir.path {
             try? FileManager.default.removeItem(at: txURL)
         }
         let markerURL = paths.launchdOwnerMarkerURL(forLabel: label)
         if let markerData = try? Data(contentsOf: markerURL),
            let marker = try? JSONDecoder().decode(LaunchdOwnerMarker.self, from: markerData),
-           marker.operationId == operationId {
+           marker.operationId == operationId,
+           marker.originConfigDir == paths.configDir.path {
             try? FileManager.default.removeItem(at: markerURL)
         }
     }
