@@ -45,7 +45,7 @@ for oid in "${oids[@]}"; do
     LOFT_BIN="${BIN_DIR}/loft" swift test --filter LoftE2ETests
 
     echo "▶ [P1] Packaging and smoke checking Loft.app..."
-    bash "$script_dir/build.sh" --prebuilt-dir "$BIN_DIR" --no-sign
+    bash "$snapshot/scripts/build.sh" --prebuilt-dir "$BIN_DIR" --no-sign
     test -x "build/release/Loft.app/Contents/MacOS/LoftApp"
     test -x "build/release/Loft.app/Contents/MacOS/loft"
     "build/release/Loft.app/Contents/MacOS/loft" --skill >/dev/null
