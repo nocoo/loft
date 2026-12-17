@@ -71,8 +71,9 @@ loft/
 │       ├── OutputFormatter.swift         # 紧凑表格 + JSON 信封 + NDJSON 帧
 │       └── Commands/                     # ls, inspect, alerts, stop, kill, clean, service, caddy, config, doctor
 ├── Tests/
-│   ├── LoftCoreTests/                    # 核心逻辑单元测试（全 Protocol Mock 隔离）
-│   └── LoftCLITests/                     # CLI 子进程 E2E 测试（基于 /tmp/loft-test-* 短临时沙箱）
+│   ├── LoftCoreTests/                    # L1 单元测试（全 Protocol Mock 隔离）
+│   ├── LoftIntegrationTests/             # L3 集成测试（真实本地端口/Socket/文件锁/Caddy 桩）
+│   └── LoftE2ETests/                     # L4 CLI 子进程 E2E（消费 B1 构建的 loft 二进制）
 └── scripts/
     ├── build.sh                          # 构建 Release LoftApp + loft 并组装 Loft.app，支持签名与验证
     └── package-dmg.sh                    # DMG 打包脚本
@@ -103,13 +104,11 @@ loft/
    - `AlertEvaluator`：连续 2 次高内存、30s 连续高 CPU 防抖、休眠跳变重置、新子进程入树及长采样间隔中断 `agentIdle`；
    - `SafeTerminator`：逐节点验证（共享 PGID 不误杀兄弟）、唯一叶子 `--single-pid` 不杀父进程且不触碰 Mode B `bootout`、TOCTOU 拦截、`ForceCloseToken` 120s 过期/原子抢占单次消费、监听已死但 worker 仍活凭令牌强杀、及 `PORT_REASSIGNED` 拒杀；
    - `Socket` / 崩溃恢复与对账测试：模拟 `Socket` 发送后断连的只读 `request.status`（`pending`/`completed`/`unknown`）处理、死 `loft.sock` 在 `app.lock` 下的安全回收、跨 profile 过渡崩溃后的所有权核验与 `demote` 未清理 plist 阻止重复启动测试。
-2. **L2 · CLI 集成与沙箱 E2E（`swift test --filter LoftCLITests`）**：
-   - 在 `/tmp/loft-test-<uuid>` 临时 `--config-dir`（及 `LOFT_CONFIG_DIR`）下运行编译后的 `loft`；
-   - **Phase 1 门禁**（聚焦扫描、配置、释放与协议解析）：
-     - 验证 `--skill` 手册内全部命令示例可解析、`schema`、`config show/set/get/reset/path`、`ls --json`、`alerts` 冷启动 `insufficientHistory` 标记；
-     - 启动临时只读本地监听测试进程跑通 `loft ls` → `loft inspect` → `loft stop`（含退出码 `0`、`1`、`2`、`3`、`4` 与 `ForceCloseToken` 跨进程消费核销）；
-   - **Phase 2 门禁**（扩展双模式服务生命周期）：
-     - 验证 `loft add -- ...`（验证 `--` 之后参数完整透传）、`save` → `stop` → `start`（含退出码 `5` `PORT_CONFLICT` 与并发互斥）→ `logs` → `promote --dry-run` → 两套 `--config-dir` 操作同 Label 串行化与故障回滚测试。
+2. **L2 / L3 / L4 · 集成与端到端门禁（对齐 `base-ci` 12 槽位）**：
+   - `L2: Runtime`：标记 `na`（非 Cloudflare Worker 项目）；
+   - `L3: Integration`（`swift test --filter LoftIntegrationTests`）：在短路径临时目录与临时回环端口下验证真实 `DarwinProcessScanner`、`SafeTerminator`、`FileLock`、`ControlSocket`、`CaddyClient` 与 `ManagedProcessRunner` 边界；
+   - `L4: E2E`（`LOFT_BIN=<B1产物> swift test --filter LoftE2ETests`）：复用 `B1: Build` 上传的 `loft` 编译产物在 `/tmp/loft-e2e-*` 下端到端执行 CLI 旅程（`--skill`、`schema`、`config`、`ls/inspect/alerts/stop/kill`、`add/start/logs/stop/promote/rm` 与退出码 `0–5`），禁止在 `L4` 重复构建；
+   - `P1: Package`（`scripts/build.sh --prebuilt-dir <B1产物> --no-sign`）：复用 `B1` 产物组装 `Loft.app` 并验证 `CFBundleExecutable == LoftApp` 与 `loft --skill` 冒烟。
 3. **本机只读烟测（本地开发可选验证，不作为通用 CI 强依赖）**：
    - 在开发者本机 Release 编译模式下单独压测 `DarwinProcessScanner` 纯内核采集耗时（`< 15 ms`），并与异步 Caddy 路由增强后的 `loft ls --json` 端到端输出分开统计与验收。
 

@@ -1,0 +1,393 @@
+# CI slot standard (system1-quality / base-ci v2026.26): S1..Z1 canonical slots.
+name: Native quality slots
+
+on:
+  workflow_call:
+    outputs:
+      tested-sha:
+        description: Commit SHA verified by quality gate
+        value: ${{ jobs.z1-gate.outputs.tested-sha }}
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  s1-typecheck:
+    name: "S1: Types"
+    runs-on: macos-26
+    timeout-minutes: 15
+    outputs:
+      tested-sha: ${{ steps.record-sha.outputs.sha }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Restore git commit mtimes
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os, subprocess
+          files = {f for f in subprocess.run(["git", "ls-files", "-z"], capture_output=True, check=True).stdout.decode().split("\0") if f}
+          mtimes = {}
+          out = subprocess.run(["git", "log", "--format=COMMIT:%ct", "--name-only"], capture_output=True, text=True, check=True).stdout
+          cur_ts = None
+          for line in out.splitlines():
+              if line.startswith("COMMIT:"):
+                  cur_ts = int(line[7:])
+              elif line and line in files and line not in mtimes and cur_ts is not None:
+                  mtimes[line] = cur_ts
+                  if len(mtimes) == len(files):
+                      break
+          for f, ts in mtimes.items():
+              if os.path.exists(f):
+                  os.utime(f, (ts, ts))
+          PY
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build
+          key: ${{ runner.os }}-swift-debug-v1-${{ hashFiles('Package.swift', 'Sources/**') }}
+          restore-keys: ${{ runner.os }}-swift-debug-v1-
+      - name: Typecheck
+        shell: bash
+        run: swift build
+      - name: Record tested SHA
+        id: record-sha
+        if: always()
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  s2-lint:
+    name: "S2: Lint"
+    runs-on: macos-26
+    timeout-minutes: 15
+    outputs:
+      tested-sha: ${{ steps.record-sha.outputs.sha }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/share/swiftlint
+          key: ${{ runner.os }}-swiftlint-0.65.1
+      - name: Install verified SwiftLint
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "${HOME}/.local/share/swiftlint"
+          echo "${HOME}/.local/share/swiftlint" >> "$GITHUB_PATH"
+          export PATH="${HOME}/.local/share/swiftlint:${PATH}"
+          if ! command -v swiftlint >/dev/null || [ "$(swiftlint version)" != "0.65.1" ]; then
+            curl -fsSL -o /tmp/swiftlint.zip \
+              https://github.com/realm/SwiftLint/releases/download/0.65.1/portable_swiftlint.zip
+            echo "c1e429b0599cf1b516f369a2d9ec04eaf0e436f3c12b637df8851fa52ff694d0  /tmp/swiftlint.zip" | shasum -a 256 -c -
+            rm -rf "${HOME}/.local/share/swiftlint"
+            mkdir -p "${HOME}/.local/share/swiftlint"
+            unzip -q /tmp/swiftlint.zip -d "${HOME}/.local/share/swiftlint"
+          fi
+          test "$(swiftlint version)" = "0.65.1"
+      - name: Lint
+        shell: bash
+        run: swiftlint lint --strict
+      - name: Record tested SHA
+        id: record-sha
+        if: always()
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  s3-workflow-lint:
+    name: "S3: Workflow"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tested-sha: ${{ steps.record-sha.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: nocoo/base-ci/.github/actions/lint-workflows@88a1b548af2b2243e4e5a6b0e9f083868a2f746f # v2026.26
+      - name: Record tested SHA
+        id: record-sha
+        if: always()
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  g1-secret-scan:
+    name: "G1: Secrets"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      tested-sha: ${{ steps.record-sha.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: nocoo/base-ci/.github/actions/scan-secrets@88a1b548af2b2243e4e5a6b0e9f083868a2f746f # v2026.26
+      - name: Record tested SHA
+        id: record-sha
+        if: always()
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  g2-dependency-vulnerabilities:
+    name: "G2: Dependencies"
+    if: ${{ vars.ENABLE_G2 == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "na — SwiftPM has zero third-party dependencies"
+
+  b1-build:
+    name: "B1: Build"
+    runs-on: macos-26
+    timeout-minutes: 15
+    outputs:
+      tested-sha: ${{ steps.record-sha.outputs.sha }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Restore git commit mtimes
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os, subprocess
+          files = {f for f in subprocess.run(["git", "ls-files", "-z"], capture_output=True, check=True).stdout.decode().split("\0") if f}
+          mtimes = {}
+          out = subprocess.run(["git", "log", "--format=COMMIT:%ct", "--name-only"], capture_output=True, text=True, check=True).stdout
+          cur_ts = None
+          for line in out.splitlines():
+              if line.startswith("COMMIT:"):
+                  cur_ts = int(line[7:])
+              elif line and line in files and line not in mtimes and cur_ts is not None:
+                  mtimes[line] = cur_ts
+                  if len(mtimes) == len(files):
+                      break
+          for f, ts in mtimes.items():
+              if os.path.exists(f):
+                  os.utime(f, (ts, ts))
+          PY
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build
+          key: ${{ runner.os }}-swift-release-v1-${{ hashFiles('Package.swift', 'Sources/**') }}
+          restore-keys: ${{ runner.os }}-swift-release-v1-
+      - name: Build release products
+        shell: bash
+        run: swift build -c release
+      - name: Stage B1 release binaries
+        shell: bash
+        run: |
+          mkdir -p .b1-bins
+          BIN_DIR="$(swift build -c release --show-bin-path)"
+          cp "${BIN_DIR}/LoftApp" .b1-bins/LoftApp
+          cp "${BIN_DIR}/loft" .b1-bins/loft
+      - name: Upload B1 artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: b1-release-bins
+          path: .b1-bins/
+          retention-days: 1
+      - name: Record tested SHA
+        id: record-sha
+        if: always()
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  l1-unit-tests:
+    name: "L1: Unit"
+    runs-on: macos-26
+    timeout-minutes: 15
+    outputs:
+      tested-sha: ${{ steps.record-sha.outputs.sha }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Restore git commit mtimes
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os, subprocess
+          files = {f for f in subprocess.run(["git", "ls-files", "-z"], capture_output=True, check=True).stdout.decode().split("\0") if f}
+          mtimes = {}
+          out = subprocess.run(["git", "log", "--format=COMMIT:%ct", "--name-only"], capture_output=True, text=True, check=True).stdout
+          cur_ts = None
+          for line in out.splitlines():
+              if line.startswith("COMMIT:"):
+                  cur_ts = int(line[7:])
+              elif line and line in files and line not in mtimes and cur_ts is not None:
+                  mtimes[line] = cur_ts
+                  if len(mtimes) == len(files):
+                      break
+          for f, ts in mtimes.items():
+              if os.path.exists(f):
+                  os.utime(f, (ts, ts))
+          PY
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build
+          key: ${{ runner.os }}-swift-cov-v1-${{ hashFiles('Package.swift', 'Sources/**', 'Tests/**') }}
+          restore-keys: ${{ runner.os }}-swift-cov-v1-
+      - name: Unit tests and coverage
+        shell: bash
+        run: |
+          swift test --enable-code-coverage --filter LoftCoreTests
+          bash scripts/check-coverage.sh 90
+      - name: Record tested SHA
+        id: record-sha
+        if: always()
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  l2-runtime:
+    name: "L2: Runtime"
+    if: ${{ vars.ENABLE_L2 == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "na — not a Worker project"
+
+  l3-integration:
+    name: "L3: Integration"
+    runs-on: macos-26
+    timeout-minutes: 15
+    outputs:
+      tested-sha: ${{ steps.record-sha.outputs.sha }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Restore git commit mtimes
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os, subprocess
+          files = {f for f in subprocess.run(["git", "ls-files", "-z"], capture_output=True, check=True).stdout.decode().split("\0") if f}
+          mtimes = {}
+          out = subprocess.run(["git", "log", "--format=COMMIT:%ct", "--name-only"], capture_output=True, text=True, check=True).stdout
+          cur_ts = None
+          for line in out.splitlines():
+              if line.startswith("COMMIT:"):
+                  cur_ts = int(line[7:])
+              elif line and line in files and line not in mtimes and cur_ts is not None:
+                  mtimes[line] = cur_ts
+                  if len(mtimes) == len(files):
+                      break
+          for f, ts in mtimes.items():
+              if os.path.exists(f):
+                  os.utime(f, (ts, ts))
+          PY
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build
+          key: ${{ runner.os }}-swift-int-v1-${{ hashFiles('Package.swift', 'Sources/**', 'Tests/**') }}
+          restore-keys: ${{ runner.os }}-swift-int-v1-
+      - name: Integration tests
+        shell: bash
+        run: swift test --filter LoftIntegrationTests
+      - name: Record tested SHA
+        id: record-sha
+        if: always()
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  l4-e2e:
+    name: "L4: E2E"
+    needs: [b1-build]
+    runs-on: macos-26
+    timeout-minutes: 15
+    outputs:
+      tested-sha: ${{ steps.record-sha.outputs.sha }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download B1 artifact
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: b1-release-bins
+          path: .b1-bins
+      - name: Run CLI E2E against B1 binary
+        shell: bash
+        run: |
+          chmod +x .b1-bins/LoftApp .b1-bins/loft
+          LOFT_BIN="${PWD}/.b1-bins/loft" swift test --filter LoftE2ETests
+      - name: Record tested SHA
+        id: record-sha
+        if: always()
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  p1-package-check:
+    name: "P1: Package"
+    needs: [b1-build]
+    runs-on: macos-26
+    timeout-minutes: 15
+    outputs:
+      tested-sha: ${{ steps.record-sha.outputs.sha }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download B1 artifact
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: b1-release-bins
+          path: .b1-bins
+      - name: Package Loft.app and verify bundle
+        shell: bash
+        run: |
+          chmod +x .b1-bins/LoftApp .b1-bins/loft
+          bash scripts/build.sh --prebuilt-dir "${PWD}/.b1-bins" --no-sign
+          test -x "build/release/Loft.app/Contents/MacOS/LoftApp"
+          test -x "build/release/Loft.app/Contents/MacOS/loft"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' build/release/Loft.app/Contents/Info.plist)" = "LoftApp"
+          "build/release/Loft.app/Contents/MacOS/loft" --skill >/dev/null
+      - name: Record tested SHA
+        id: record-sha
+        if: always()
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  z1-gate:
+    name: "Z1: Gate"
+    needs:
+      - s1-typecheck
+      - s2-lint
+      - s3-workflow-lint
+      - g1-secret-scan
+      - g2-dependency-vulnerabilities
+      - b1-build
+      - l1-unit-tests
+      - l2-runtime
+      - l3-integration
+      - l4-e2e
+      - p1-package-check
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tested-sha: ${{ steps.gate.outputs.tested-sha }}
+    steps:
+      - name: Verify quality slots
+        id: gate
+        uses: nocoo/base-ci/.github/actions/z1-gate@88a1b548af2b2243e4e5a6b0e9f083868a2f746f # v2026.26
+        with:
+          needs-json: ${{ toJSON(needs) }}
+          expected-sha: ${{ github.sha }}
+          required-jobs: |
+            s1-typecheck=S1: Types
+            s2-lint=S2: Lint
+            s3-workflow-lint=S3: Workflow
+            g1-secret-scan=G1: Secrets
+            b1-build=B1: Build
+            l1-unit-tests=L1: Unit
+            l3-integration=L3: Integration
+            l4-e2e=L4: E2E
+            p1-package-check=P1: Package
+          skipped-jobs: |
+            g2-dependency-vulnerabilities=G2: Dependencies
+            l2-runtime=L2: Runtime
