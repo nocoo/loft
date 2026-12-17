@@ -3,70 +3,83 @@ import SwiftUI
 
 struct PopoverHeroHeaderView: View {
     @Bindable var viewModel: LoftViewModel
-    let onOpenMainWindow: (MainWindowTab) -> Void
+    let onOpenAddService: () -> Void
+    let onOpenDashboard: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 10) {
-                HealthRingEmblem(color: healthTint)
-                Text("\(viewModel.healthScore)")
+                HealthRingEmblem(
+                    color: healthTint,
+                    progress: viewModel.healthScore.map { Double($0) / 100.0 }
+                )
+                Text(viewModel.healthScore.map(String.init) ?? "—")
                     .font(.system(size: 30, weight: .bold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(LoftTheme.inkPrimary)
-                Text(viewModel.healthLabel)
-                    .font(.system(size: 13.5, weight: .medium))
-                    .foregroundStyle(LoftTheme.inkSecondary)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(viewModel.healthLabel)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(LoftTheme.inkPrimary)
+                    if viewModel.telemetryReadiness == .stale {
+                        Text("Showing last snapshot")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(LoftTheme.amber)
+                    }
+                }
                 Spacer()
                 toolbarButtons
             }
             metaPillsRow
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(
+            "System Health \(viewModel.healthScore.map(String.init) ?? "Unknown"), \(viewModel.healthLabel)"
+        )
     }
 
     private var toolbarButtons: some View {
         HStack(spacing: 6) {
-            LoftGhostIconButton(systemImage: "plus", help: "Add Managed Service") {
-                onOpenMainWindow(.services)
-            }
+            LoftGhostIconButton(systemImage: "plus", help: "Add New Service", action: onOpenAddService)
             LoftGhostIconButton(systemImage: "arrow.clockwise", help: "Refresh Scan") {
                 Task { await viewModel.refreshNow(forceLaunchd: true, forceCaddy: true) }
             }
             LoftGhostIconButton(
-                systemImage: "arrow.up.left.and.arrow.down.right",
-                help: "Open Full Dashboard"
-            ) {
-                onOpenMainWindow(.allPorts)
-            }
-            LoftGhostIconButton(systemImage: "gearshape", help: "Settings") {
-                onOpenMainWindow(.settings)
-            }
+                systemImage: "macwindow",
+                help: "Open Full Dashboard",
+                action: onOpenDashboard
+            )
         }
     }
 
     private var metaPillsRow: some View {
-        let caddy = viewModel.snapshot?.caddyStatus ?? CaddyStatus()
-        let memText = CLIJSON.formatBytes(viewModel.activeTotalFootprintBytes)
-        return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                LoftMetaPill(text: "\(viewModel.totalListeningPortCount) Ports", icon: "dot.radiowaves.left.and.right")
+        let portLabel = viewModel.snapshot == nil ? "— Ports" : "\(viewModel.totalListeningPortCount) Ports"
+        let managedLabel = "\(viewModel.managedRunningCount)/\(viewModel.managedTotalCount) Managed"
+        let alertCount = viewModel.allAlerts.count
+        return HStack(spacing: 6) {
+            LoftMetaPill(text: portLabel, icon: "dot.radiowaves.left.and.right")
+            LoftMetaPill(text: managedLabel, icon: "square.stack.3d.up")
+            if alertCount > 0 {
                 LoftMetaPill(
-                    text: "\(viewModel.managedRunningCount)/\(viewModel.managedTotalCount) Managed",
-                    icon: "square.stack.3d.up"
-                )
-                LoftMetaPill(text: memText, icon: "memorychip")
-                LoftMetaPill(
-                    text: caddy.reachable ? "Caddy · \(caddy.routeCount)" : "Caddy Offline",
-                    icon: "network",
-                    tint: caddy.reachable ? LoftTheme.mint : LoftTheme.inkTertiary
+                    text: "\(alertCount) Alert\(alertCount == 1 ? "" : "s")",
+                    icon: "exclamationmark.triangle.fill",
+                    tint: viewModel.hasCriticalAlert ? LoftTheme.coral : LoftTheme.amber
                 )
             }
+            Spacer()
         }
     }
 
     private var healthTint: Color {
-        if viewModel.healthScore >= 90 { return LoftTheme.mint }
-        if viewModel.healthScore >= 65 { return LoftTheme.amber }
-        return LoftTheme.coral
+        switch viewModel.telemetryReadiness {
+        case .loading: return LoftTheme.cobalt
+        case .failed: return LoftTheme.coral
+        case .stale, .ready:
+            guard let score = viewModel.healthScore else { return LoftTheme.inkTertiary }
+            if score >= 90 && viewModel.telemetryReadiness == .ready { return LoftTheme.mint }
+            if score >= 65 { return LoftTheme.amber }
+            return LoftTheme.coral
+        }
     }
 }
 
@@ -81,17 +94,17 @@ struct PopoverTelemetryGridView: View {
     }
 
     private var memoryCard: some View {
+        let hasData = viewModel.snapshot != nil
         let activeBytes = viewModel.activeTotalFootprintBytes
-        let parts = splitByteDisplay(activeBytes)
-        let status = memoryStatus(bytes: activeBytes)
-        let memSamples = viewModel.memoryHistoryBytes.map { Double($0) }
-        let peakText = CLIJSON.formatBytes(viewModel.peakFootprintBytes)
-        let treeCount = viewModel.snapshot?.groups.flatMap(\.trees).count ?? 0
+        let parts = hasData ? splitByteDisplay(activeBytes) : (value: "—", unit: "")
+        let status = memoryStatus(hasData: hasData)
+        let peakText = hasData ? CLIJSON.formatBytes(viewModel.peakFootprintBytes) : "—"
+        let trees = viewModel.telemetryTreeCount
 
         return LoftBentoCard(padding: 11) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Label("Memory", systemImage: "memorychip")
+                    Label("Dev Memory", systemImage: "memorychip")
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(LoftTheme.inkSecondary)
                     Spacer()
@@ -102,16 +115,18 @@ struct PopoverTelemetryGridView: View {
                         .font(.system(size: 22, weight: .semibold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(LoftTheme.inkPrimary)
-                    Text(parts.unit)
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(LoftTheme.inkSecondary)
+                    if !parts.unit.isEmpty {
+                        Text(parts.unit)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(LoftTheme.inkSecondary)
+                    }
                 }
                 SegmentedBarSparkline(
-                    samples: memSamples.isEmpty ? [Double(activeBytes)] : memSamples,
+                    samples: viewModel.memoryHistoryBytes.map { Double($0) },
                     peakHint: Double(max(viewModel.peakFootprintBytes, 256 * 1024 * 1024)),
-                    accent: status.tint == LoftTheme.mint ? LoftTheme.cobalt : status.tint
+                    accent: status.chartColor
                 )
-                Text("Peak \(peakText) · \(treeCount) trees")
+                Text("Peak \(peakText) · \(trees) tree\(trees == 1 ? "" : "s")")
                     .font(.system(size: 10.5))
                     .foregroundStyle(LoftTheme.inkTertiary)
                     .monospacedDigit()
@@ -121,43 +136,62 @@ struct PopoverTelemetryGridView: View {
     }
 
     private var cpuCard: some View {
-        let cpu = viewModel.totalActiveCPUPercent
+        let cpu = viewModel.telemetryCPUPercent
         let status = cpuStatus(percent: cpu)
-        let topText: String = if let top = viewModel.topCPUGroup {
-            String(format: "Top: %@ · %.1f%%", top.title, top.totalCPUPercent ?? 0)
-        } else {
-            "No active CPU load"
-        }
+        let cpuText = cpu.map { String(format: "%.1f", $0) } ?? "—"
 
         return LoftBentoCard(padding: 11) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Label("CPU Load", systemImage: "cpu")
+                    Label("Dev CPU", systemImage: "cpu")
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(LoftTheme.inkSecondary)
                     Spacer()
                     LoftStatusBadge(text: status.label, tint: status.tint)
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 2) {
-                    Text(String(format: "%.1f", cpu))
+                    Text(cpuText)
                         .font(.system(size: 22, weight: .semibold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(LoftTheme.inkPrimary)
-                    Text("%")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(LoftTheme.inkSecondary)
+                    if cpu != nil {
+                        Text("%")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(LoftTheme.inkSecondary)
+                    }
                 }
                 AreaLineSparkline(
                     samples: viewModel.cpuHistoryPercent,
                     maxValueHint: 50.0,
-                    lineColor: status.tint == LoftTheme.inkSecondary ? LoftTheme.cobalt : status.tint
+                    lineColor: status.chartColor
                 )
-                Text(topText)
-                    .font(.system(size: 10.5))
+                topCPUFooter(hasCPUSample: cpu != nil)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func topCPUFooter(hasCPUSample: Bool) -> some View {
+        if let top = viewModel.topCPUGroup, let pct = top.totalCPUPercent {
+            HStack(spacing: 3) {
+                Text("Top:")
+                    .foregroundStyle(LoftTheme.inkTertiary)
+                Text(top.title)
+                    .foregroundStyle(LoftTheme.inkSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text(String(format: "· %.1f%%", pct))
                     .foregroundStyle(LoftTheme.inkTertiary)
                     .monospacedDigit()
-                    .lineLimit(1)
+                    .fixedSize()
             }
+            .font(.system(size: 10.5))
+            .help("Highest CPU: \(top.title) (\(String(format: "%.1f%%", pct)))")
+        } else {
+            Text(hasCPUSample ? "No active CPU load" : "Sampling CPU…")
+                .font(.system(size: 10.5))
+                .foregroundStyle(LoftTheme.inkTertiary)
+                .lineLimit(1)
         }
     }
 
@@ -169,22 +203,46 @@ struct PopoverTelemetryGridView: View {
         return (String(format: "%.0f", mb), "MB")
     }
 
-    private func memoryStatus(bytes: UInt64) -> (label: String, tint: Color) {
-        let mb = Double(bytes) / (1024 * 1024)
-        if mb >= Double(viewModel.config.alerts.memoryCriticalMB) { return ("Critical", LoftTheme.coral) }
-        if mb >= Double(viewModel.config.alerts.memoryWarnMB) { return ("Elevated", LoftTheme.amber) }
-        return ("Normal", LoftTheme.mint)
+    private struct TelemetryBadgeStyle {
+        let label: String
+        let tint: Color
+        let chartColor: Color
     }
 
-    private func cpuStatus(percent: Double) -> (label: String, tint: Color) {
-        if percent >= Double(viewModel.config.alerts.cpuWarnPercent) { return ("Spike", LoftTheme.coral) }
-        if percent >= 5.0 { return ("Active", LoftTheme.cobalt) }
-        return ("Calm", LoftTheme.mint)
+    private func memoryStatus(hasData: Bool) -> TelemetryBadgeStyle {
+        guard hasData else {
+            return TelemetryBadgeStyle(label: "Pending", tint: LoftTheme.inkTertiary, chartColor: LoftTheme.cobaltChart)
+        }
+        if viewModel.hasActiveCriticalMemoryAlert {
+            return TelemetryBadgeStyle(label: "Alert", tint: LoftTheme.coral, chartColor: LoftTheme.coral)
+        }
+        if viewModel.hasActiveMemoryAlert {
+            return TelemetryBadgeStyle(label: "Warn", tint: LoftTheme.amber, chartColor: LoftTheme.amber)
+        }
+        return TelemetryBadgeStyle(label: "Normal", tint: LoftTheme.mint, chartColor: LoftTheme.cobaltChart)
+    }
+
+    private func cpuStatus(percent: Double?) -> TelemetryBadgeStyle {
+        guard let percent else {
+            return TelemetryBadgeStyle(
+                label: "Sampling",
+                tint: LoftTheme.inkTertiary,
+                chartColor: LoftTheme.cobaltChart
+            )
+        }
+        if percent >= Double(viewModel.config.alerts.cpuWarnPercent) {
+            return TelemetryBadgeStyle(label: "Spike", tint: LoftTheme.coral, chartColor: LoftTheme.coral)
+        }
+        if percent >= 5.0 {
+            return TelemetryBadgeStyle(label: "Active", tint: LoftTheme.cobalt, chartColor: LoftTheme.cobaltChart)
+        }
+        return TelemetryBadgeStyle(label: "Calm", tint: LoftTheme.mint, chartColor: LoftTheme.cobaltChart)
     }
 }
 
 struct PopoverControlsBarView: View {
     @Bindable var viewModel: LoftViewModel
+    let counts: [PopoverFilter: Int]
 
     var body: some View {
         VStack(spacing: 8) {
@@ -213,13 +271,17 @@ struct PopoverControlsBarView: View {
                 }
                 .buttonStyle(.plain)
                 .help("Clear Search")
+                .accessibilityLabel("Clear Search")
             }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
-        .background(LoftTheme.wellSurface, in: RoundedRectangle(cornerRadius: LoftTheme.wellRadius, style: .continuous))
+        .background(
+            LoftTheme.wellSurface,
+            in: RoundedRectangle(cornerRadius: LoftMetrics.wellRadius, style: .continuous)
+        )
         .overlay(
-            RoundedRectangle(cornerRadius: LoftTheme.wellRadius, style: .continuous)
+            RoundedRectangle(cornerRadius: LoftMetrics.wellRadius, style: .continuous)
                 .strokeBorder(LoftTheme.cardBorder, lineWidth: 1)
         )
     }
@@ -239,17 +301,18 @@ struct PopoverControlsBarView: View {
                 .foregroundStyle(LoftTheme.inkSecondary)
                 .frame(width: 28, height: 28)
                 .background(
-                    RoundedRectangle(cornerRadius: LoftTheme.wellRadius, style: .continuous)
+                    RoundedRectangle(cornerRadius: LoftMetrics.wellRadius, style: .continuous)
                         .fill(LoftTheme.wellSurface)
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: LoftTheme.wellRadius, style: .continuous)
+                    RoundedRectangle(cornerRadius: LoftMetrics.wellRadius, style: .continuous)
                         .strokeBorder(LoftTheme.cardBorder, lineWidth: 1)
                 )
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
         .help("Sort Processes")
+        .accessibilityLabel("Sort Processes")
     }
 
     private var filterPills: some View {
@@ -257,13 +320,13 @@ struct PopoverControlsBarView: View {
             HStack(spacing: 5) {
                 ForEach(PopoverFilter.allCases, id: \.self) { filter in
                     let isSelected = viewModel.selectedPopoverFilter == filter
-                    let count = viewModel.groupCount(for: filter)
+                    let count = counts[filter] ?? 0
                     Button { viewModel.selectedPopoverFilter = filter } label: {
                         HStack(spacing: 4) {
                             Text(filter.label)
                             Text("\(count)")
                                 .monospacedDigit()
-                                .opacity(isSelected ? 0.9 : 0.65)
+                                .opacity(isSelected ? 0.92 : 0.72)
                         }
                         .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
                         .foregroundStyle(isSelected ? LoftTheme.cobalt : LoftTheme.inkSecondary)
@@ -280,6 +343,8 @@ struct PopoverControlsBarView: View {
                         )
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("\(filter.label), \(count)")
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
             }
         }

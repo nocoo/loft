@@ -17,10 +17,10 @@ struct LoftGroupIconView: View {
             let style = badgeStyle(for: kind)
             ZStack {
                 RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
-                    .fill(style.tint.opacity(0.16))
+                    .fill(style.tint.opacity(0.14))
                     .overlay(
                         RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
-                            .strokeBorder(style.tint.opacity(0.28), lineWidth: 0.75)
+                            .strokeBorder(style.tint.opacity(0.32), lineWidth: 0.75)
                     )
                 Image(systemName: style.symbol)
                     .font(.system(size: size * 0.48, weight: .semibold))

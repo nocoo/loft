@@ -13,8 +13,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     private var windowController: NSWindowController?
     private var socketServer: ControlSocketServer?
     private var pollingTask: Task<Void, Never>?
-    private var activeTab: MainWindowTab = .allPorts
-    private var selectedServiceID: String?
+    private let windowRouter = MainWindowRouter()
+    private var saveWindowController: NSWindowController?
 
     override init() {
         let resolvedPaths = (try? ConfigPaths.resolve())
@@ -114,10 +114,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         let root = PopoverView(
             viewModel: viewModel,
             onOpenMainWindow: { [weak self] tab in self?.openMainWindow(tab: tab) },
-            onOpenServiceLogs: { [weak self] svc in
-                self?.selectedServiceID = svc.id
+            onOpenAddService: { [weak self] in
+                self?.windowRouter.selectedTab = .services
+                self?.windowRouter.showAddServiceSheet = true
                 self?.openMainWindow(tab: .services)
-            }
+            },
+            onOpenServiceLogs: { [weak self] svc in
+                self?.windowRouter.selectedServiceID = svc.id
+                self?.openMainWindow(tab: .services)
+            },
+            onSaveGroup: { [weak self] group in self?.openSaveServiceWindow(for: group) }
         )
         popover.contentViewController = NSHostingController(rootView: root)
     }
@@ -142,21 +148,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     }
 
     func openMainWindow(tab: MainWindowTab) {
-        activeTab = tab
+        windowRouter.selectedTab = tab
         if popover.isShown { popover.performClose(nil) }
         if let wc = windowController {
             wc.showWindow(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
         }
-        let bindingTab = Binding(get: { self.activeTab }, set: { self.activeTab = $0 })
-        let bindingSvc = Binding(get: { self.selectedServiceID }, set: { self.selectedServiceID = $0 })
         let host = NSHostingController(
-            rootView: MainWindowView(viewModel: viewModel, selectedTab: bindingTab, selectedServiceID: bindingSvc)
+            rootView: MainWindowView(viewModel: viewModel, router: windowRouter) { [weak self] group in
+                self?.openSaveServiceWindow(for: group)
+            }
         )
         let window = NSWindow(contentViewController: host)
-        window.title = "Loft — Ports & Services"
-        window.setContentSize(NSSize(width: 820, height: 560))
+        window.title = "Loft"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.styleMask.insert(.fullSizeContentView)
+        window.toolbarStyle = .unified
+        window.setContentSize(NSSize(width: 980, height: 640))
+        window.minSize = NSSize(width: 840, height: 540)
         window.delegate = self
         let wc = NSWindowController(window: window)
         self.windowController = wc
@@ -165,7 +176,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    func openSaveServiceWindow(for group: ServiceGroup) {
+        if popover.isShown { popover.performClose(nil) }
+        saveWindowController?.close()
+        let root = SaveServiceSheetView(group: group, viewModel: viewModel) { [weak self] in
+            self?.saveWindowController?.close()
+            self?.saveWindowController = nil
+        }
+        let host = NSHostingController(rootView: root)
+        let window = NSWindow(contentViewController: host)
+        window.title = "Save Service — \(group.title)"
+        window.styleMask = [.titled, .closable]
+        window.isReleasedWhenClosed = false
+        window.delegate = self
+        let wc = NSWindowController(window: window)
+        self.saveWindowController = wc
+        wc.showWindow(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
     func windowWillClose(_ notification: Notification) {
+        let closing = notification.object as? NSWindow
+        if closing === saveWindowController?.window {
+            saveWindowController?.contentViewController = nil
+            saveWindowController = nil
+            return
+        }
+        guard closing === windowController?.window else { return }
         viewModel.isMainWindowVisible = false
         windowController?.contentViewController = nil
         windowController = nil

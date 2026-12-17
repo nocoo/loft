@@ -6,40 +6,41 @@ struct PopoverGroupCardView: View {
     let group: ServiceGroup
     let viewModel: LoftViewModel
     let onOpenLogs: (ServiceDefinition) -> Void
+    let onSaveGroup: (ServiceGroup) -> Void
 
-    @State private var showSaveSheet = false
     @State private var isHovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             mainRow
-            if isHovered || isExpanded || hasPendingAction {
-                hoverActionsBar
-            }
             if isExpanded {
-                expandedTreeNodes
+                PopoverGroupExpandedView(group: group, viewModel: viewModel)
             }
-            if let token = viewModel.pendingForceTokens[group.projectKey] {
-                forceKillBanner(token: token)
+            if let token = viewModel.pendingForceTokens[group.projectKey],
+               group.serviceState != .stopped,
+               !group.trees.isEmpty {
+                PopoverGroupForceBannerView(group: group, token: token, viewModel: viewModel)
             }
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 8)
+        .padding(.vertical, 7)
         .background(
-            RoundedRectangle(cornerRadius: LoftTheme.rowRadius, style: .continuous)
+            RoundedRectangle(cornerRadius: LoftMetrics.rowRadius, style: .continuous)
                 .fill(isHovered ? LoftTheme.rowHoverSurface : Color.clear)
         )
         .contentShape(Rectangle())
         .onHover { hovering in
-            withAnimation(.easeOut(duration: 0.14)) { isHovered = hovering }
+            if reduceMotion { isHovered = hovering } else {
+                withAnimation(.easeOut(duration: 0.14)) { isHovered = hovering }
+            }
         }
-        .sheet(isPresented: $showSaveSheet) {
-            SaveServiceSheetView(group: group, viewModel: viewModel)
-        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(accessibilitySummary)
     }
 
     private var mainRow: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: LoftMetrics.rowSpacing) {
             LoftGroupIconView(descriptor: group.logo, size: 26)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
@@ -47,21 +48,135 @@ struct PopoverGroupCardView: View {
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(LoftTheme.inkPrimary)
                         .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(group.title)
                     modeOrOriginPill
                 }
                 subtitleRouteAndPorts
             }
-            Spacer(minLength: 4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            trailingControls
             Text(CLIJSON.formatBytes(group.totalFootprintBytes))
-                .font(.system(size: 12, weight: .medium))
+                .font(.system(size: 11.5, weight: .medium))
                 .monospacedDigit()
+                .lineLimit(1)
                 .foregroundStyle(memoryColor)
-                .frame(width: 64, alignment: .trailing)
+                .frame(width: LoftMetrics.memColWidth, alignment: .trailing)
             Text(cpuFormatted)
-                .font(.system(size: 12, weight: .medium))
+                .font(.system(size: 11.5, weight: .medium))
                 .monospacedDigit()
+                .lineLimit(1)
                 .foregroundStyle(cpuColor)
-                .frame(width: 48, alignment: .trailing)
+                .frame(width: LoftMetrics.cpuColWidth, alignment: .trailing)
+        }
+    }
+
+    private var trailingControls: some View {
+        let isStopping = viewModel.stoppingTargets.contains(group.projectKey)
+        return HStack(spacing: 2) {
+            if let primary = primaryQuickAction(isStopping: isStopping) {
+                Button {
+                    primary.action()
+                } label: {
+                    Image(systemName: primary.symbol)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(primary.tint)
+                        .frame(width: 22, height: 22)
+                        .background(LoftTheme.pillSurface, in: RoundedRectangle(cornerRadius: 6))
+                }
+                .buttonStyle(.plain)
+                .disabled(isStopping)
+                .help(primary.help)
+                .accessibilityLabel("\(primary.help) \(group.title)")
+            }
+            actionMenu(isStopping: isStopping)
+        }
+    }
+
+    private struct QuickActionSpec {
+        let symbol: String
+        let tint: Color
+        let help: String
+        let action: () -> Void
+    }
+
+    private func primaryQuickAction(isStopping: Bool) -> QuickActionSpec? {
+        if let svc = group.serviceDefinition, group.serviceState == .stopped {
+            return QuickActionSpec(
+                symbol: "play.fill",
+                tint: LoftTheme.cobalt,
+                help: "Start"
+            ) {
+                Task { await viewModel.startService(id: svc.id) }
+            }
+        }
+        if group.serviceDefinition != nil || group.section == .dev {
+            let symbol = isStopping ? "hourglass" : "stop.fill"
+            return QuickActionSpec(
+                symbol: symbol,
+                tint: LoftTheme.coral,
+                help: isStopping ? "Stopping…" : "Stop"
+            ) {
+                Task { await viewModel.stopGroup(group) }
+            }
+        }
+        return nil
+    }
+
+    private func actionMenu(isStopping: Bool) -> some View {
+        Menu {
+            if let svc = group.serviceDefinition {
+                if group.serviceState == .stopped {
+                    Button("Start Service") { Task { await viewModel.startService(id: svc.id) } }
+                } else {
+                    Button("View Logs") { onOpenLogs(svc) }
+                    Button("Restart Service") { Task { await viewModel.restartService(id: svc.id) } }
+                    Button("Stop Service") { Task { await viewModel.stopGroup(group) } }
+                        .disabled(isStopping)
+                }
+            } else if group.section == .dev {
+                Button("Save as Loft Service…") { onSaveGroup(group) }
+                Button("Stop Process Tree") { Task { await viewModel.stopGroup(group) } }
+                    .disabled(isStopping)
+            }
+            if !group.trees.isEmpty {
+                Divider()
+                Button(isExpanded ? "Hide Process Tree" : "Inspect Process Tree") {
+                    viewModel.toggleExpanded(groupKey: group.projectKey)
+                }
+            }
+            routeAndPortMenuItems
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(isHovered ? LoftTheme.inkPrimary : LoftTheme.inkSecondary)
+                .frame(width: 22, height: 22)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("Actions for \(group.title)")
+        .accessibilityLabel("Actions for \(group.title)")
+    }
+
+    @ViewBuilder
+    private var routeAndPortMenuItems: some View {
+        if !group.caddyRoutes.isEmpty || !group.listeningSockets.isEmpty {
+            Divider()
+        }
+        ForEach(group.caddyRoutes, id: \.self) { route in
+            if let urlStr = route.clickableURL, let url = URL(string: urlStr) {
+                Button("Open \(route.host)") { NSWorkspace.shared.open(url) }
+                Button("Copy \(urlStr)") { copyToClipboard(urlStr) }
+            }
+        }
+        ForEach(group.listeningSockets, id: \.port) { sock in
+            Button("Copy Port :\(sock.port)") { copyToClipboard(":\(sock.port)") }
+        }
+        if let cwd = group.project?.rootPath ?? group.trees.first?.root.cwd {
+            Button("Reveal Folder in Finder") {
+                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: cwd)])
+            }
         }
     }
 
@@ -77,6 +192,7 @@ struct PopoverGroupCardView: View {
             Text(origin.label)
                 .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(LoftTheme.inkSecondary)
+                .lineLimit(1)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 1.5)
                 .background(LoftTheme.pillSurface, in: Capsule())
@@ -84,172 +200,85 @@ struct PopoverGroupCardView: View {
     }
 
     private var subtitleRouteAndPorts: some View {
-        HStack(spacing: 5) {
-            if let route = group.caddyRoutes.first {
-                if let urlStr = route.clickableURL, let url = URL(string: urlStr) {
-                    Link(destination: url) {
-                        HStack(spacing: 3) {
-                            Image(systemName: "link").font(.system(size: 9))
-                            Text(route.host).lineLimit(1)
-                        }
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(LoftTheme.mint)
-                    }
-                } else {
-                    Text(route.host)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(LoftTheme.inkTertiary)
-                        .lineLimit(1)
-                }
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 4) {
+                routeBadge(compact: false)
+                portBadges(limit: 3)
             }
-            ForEach(group.listeningSockets.prefix(3), id: \.port) { sock in
-                Text(sock.isLoopbackOnly ? ":\(sock.port)" : "*:\(sock.port)")
-                    .font(.system(size: 10, weight: .medium, design: .monospaced))
-                    .foregroundStyle(LoftTheme.inkSecondary)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1)
-                    .background(LoftTheme.wellSurface, in: Capsule())
+            HStack(spacing: 4) {
+                routeBadge(compact: true)
+                portBadges(limit: 1)
             }
-            if group.listeningSockets.count > 3 {
-                Text("+\(group.listeningSockets.count - 3)")
-                    .font(.system(size: 10, weight: .medium))
-                    .monospacedDigit()
-                    .foregroundStyle(LoftTheme.inkTertiary)
-            }
-        }
-    }
-
-    private var hoverActionsBar: some View {
-        let procCount = group.trees.flatMap(\.allNodes).count
-        let isStopping = viewModel.stoppingTargets.contains(group.projectKey)
-        return HStack(spacing: 6) {
-            Text("\(procCount) proc\(procCount == 1 ? "" : "s")")
+            Text(compactSummaryText)
                 .font(.system(size: 10.5))
-                .monospacedDigit()
                 .foregroundStyle(LoftTheme.inkTertiary)
-            Spacer()
-            if !group.trees.isEmpty {
-                Button(isExpanded ? "Hide Tree" : "Tree") {
-                    viewModel.toggleExpanded(groupKey: group.projectKey)
-                }
-                .buttonStyle(.borderless)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(LoftTheme.inkSecondary)
-            }
-            actionButtons(isStopping: isStopping)
-            overflowMenu
+                .lineLimit(1)
         }
-        .padding(.leading, 34)
-        .transition(.opacity)
     }
 
     @ViewBuilder
-    private func actionButtons(isStopping: Bool) -> some View {
-        if let svc = group.serviceDefinition {
-            if group.serviceState == .stopped {
-                Button("Start") { Task { await viewModel.startService(id: svc.id) } }
-                    .buttonStyle(.borderedProminent)
-                    .tint(LoftTheme.cobalt)
-                    .controlSize(.mini)
+    private func routeBadge(compact: Bool) -> some View {
+        if let route = group.caddyRoutes.first {
+            let extra = group.caddyRoutes.count > 1 ? " +\(group.caddyRoutes.count - 1)" : ""
+            if let urlStr = route.clickableURL, let url = URL(string: urlStr) {
+                Link(destination: url) {
+                    Text("\(route.host)\(compact ? "" : extra)")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(LoftTheme.mint)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
             } else {
-                Button("Logs") { onOpenLogs(svc) }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
-                stopButton(isStopping: isStopping)
+                Text("\(route.host)\(extra)")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(LoftTheme.inkTertiary)
+                    .lineLimit(1)
             }
-        } else if group.section == .dev {
-            Button("Save") { showSaveSheet = true }
-                .buttonStyle(.bordered)
-                .controlSize(.mini)
-            stopButton(isStopping: isStopping)
         }
     }
 
-    private func stopButton(isStopping: Bool) -> some View {
-        Button(isStopping ? "Stopping…" : "Stop") {
-            Task { await viewModel.stopGroup(group) }
-        }
-        .buttonStyle(.bordered)
-        .tint(LoftTheme.coral)
-        .controlSize(.mini)
-        .disabled(isStopping)
-    }
-
-    private var overflowMenu: some View {
-        Menu {
-            if let port = group.listeningSockets.first?.port {
-                Button("Copy Port :\(port)") { copyToClipboard(":\(port)") }
-            }
-            if let urlStr = group.caddyRoutes.first?.clickableURL {
-                Button("Copy URL (\(urlStr))") { copyToClipboard(urlStr) }
-            }
-            if let cwd = group.project?.rootPath ?? group.trees.first?.root.cwd {
-                Button("Reveal Folder in Finder") {
-                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: cwd)])
-                }
-            }
-        } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 11, weight: .semibold))
+    @ViewBuilder
+    private func portBadges(limit: Int) -> some View {
+        ForEach(group.listeningSockets.prefix(limit), id: \.port) { sock in
+            Text(sock.isLoopbackOnly ? ":\(sock.port)" : "*:\(sock.port)")
+                .font(.system(size: 10, weight: .medium, design: .monospaced))
                 .foregroundStyle(LoftTheme.inkSecondary)
-                .frame(width: 22, height: 18)
+                .lineLimit(1)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1)
+                .background(LoftTheme.wellSurface, in: Capsule())
         }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
-        .help("More Actions")
+        if group.listeningSockets.count > limit {
+            Text("+\(group.listeningSockets.count - limit)")
+                .font(.system(size: 10, weight: .medium))
+                .monospacedDigit()
+                .foregroundStyle(LoftTheme.inkTertiary)
+        }
     }
 
-    private var expandedTreeNodes: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            ForEach(group.trees, id: \.id) { tree in
-                ForEach(tree.allNodes, id: \.id) { node in
-                    HStack(spacing: 6) {
-                        Text(node.pid == tree.root.pid ? "•" : "└")
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(LoftTheme.inkTertiary)
-                        Text(node.name)
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(LoftTheme.inkSecondary)
-                            .lineLimit(1)
-                        Text("#\(node.pid)")
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(LoftTheme.inkTertiary)
-                        Spacer()
-                        Text(CLIJSON.formatBytes(node.footprintBytes))
-                            .font(.system(size: 10.5))
-                            .monospacedDigit()
-                            .foregroundStyle(LoftTheme.inkTertiary)
-                        if canKillSingleLeaf(node: node, tree: tree) {
-                            Button {
-                                Task { await viewModel.stopGroup(group, singlePid: node.pid) }
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(LoftTheme.coral)
-                            }
-                            .buttonStyle(.plain)
-                            .help("Stop Leaf PID \(node.pid)")
-                        }
-                    }
-                }
-            }
+    private var compactSummaryText: String {
+        var parts: [String] = []
+        if !group.caddyRoutes.isEmpty {
+            parts.append("\(group.caddyRoutes.count) route\(group.caddyRoutes.count == 1 ? "" : "s")")
         }
-        .padding(.leading, 34)
-        .padding(.top, 2)
+        if !group.listeningSockets.isEmpty {
+            parts.append("\(group.listeningSockets.count) port\(group.listeningSockets.count == 1 ? "" : "s")")
+        }
+        return parts.isEmpty ? "\(group.trees.flatMap(\.allNodes).count) procs" : parts.joined(separator: " · ")
     }
 
     private var isExpanded: Bool {
         viewModel.expandedGroupKeys.contains(group.projectKey)
     }
 
-    private var hasPendingAction: Bool {
-        viewModel.stoppingTargets.contains(group.projectKey)
-            || viewModel.pendingForceTokens[group.projectKey] != nil
-    }
-
     private var cpuFormatted: String {
         guard let cpu = group.totalCPUPercent else { return "—" }
         return String(format: "%.1f%%", cpu)
+    }
+
+    private var accessibilitySummary: String {
+        let mem = CLIJSON.formatBytes(group.totalFootprintBytes)
+        return "\(group.title), \(mem), CPU \(cpuFormatted)"
     }
 
     private var memoryColor: Color {
@@ -264,35 +293,6 @@ struct PopoverGroupCardView: View {
         if cpu >= Double(viewModel.config.alerts.cpuWarnPercent) { return LoftTheme.coral }
         if cpu >= 15.0 { return LoftTheme.amber }
         return LoftTheme.inkSecondary
-    }
-
-    private func canKillSingleLeaf(node: ProcessNode, tree: ProcessTree) -> Bool {
-        group.section == .dev
-            && node.isLeaf
-            && node.pid != tree.root.pid
-            && node.role == .normal
-    }
-
-    private func forceKillBanner(token: ForceCloseToken) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "bolt.trianglebadge.exclamationmark.fill")
-                .font(.system(size: 11))
-                .foregroundStyle(LoftTheme.coral)
-            Text("Did not exit gracefully")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(LoftTheme.coral)
-            Spacer()
-            Button("Force Kill") {
-                Task { await viewModel.redeemForceToken(forGroupKey: group.projectKey) }
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(LoftTheme.coral)
-            .controlSize(.mini)
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(LoftTheme.coral.opacity(0.12), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-        .padding(.leading, 34)
     }
 
     private func copyToClipboard(_ value: String) {

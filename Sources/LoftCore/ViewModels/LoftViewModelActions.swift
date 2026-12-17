@@ -147,7 +147,12 @@ extension LoftViewModel {
     }
 
     public func redeemForceToken(forGroupKey groupKey: String) async {
-        guard let token = pendingForceTokens[groupKey] else { return }
+        guard !stoppingTargets.contains(groupKey), let token = pendingForceTokens[groupKey] else { return }
+        if remainingSeconds(for: token) == nil || token.consumed {
+            setForceToken(nil, forKey: groupKey)
+            actionError = "Force kill token expired; run Stop again if needed."
+            return
+        }
         setStopping(groupKey, active: true)
         defer { setStopping(groupKey, active: false) }
         do {
@@ -159,8 +164,13 @@ extension LoftViewModel {
             actionError = nil
             await refreshNow(forceLaunchd: true)
         } catch {
+            setForceToken(nil, forKey: groupKey)
             actionError = error.localizedDescription
         }
+    }
+
+    public func dismissForceToken(forGroupKey groupKey: String) {
+        setForceToken(nil, forKey: groupKey)
     }
 
     @discardableResult
@@ -244,14 +254,70 @@ extension LoftViewModel {
         await refreshNow(forceLaunchd: true)
     }
 
-    public func cleanIdleAgents(dryRun: Bool = false) async {
-        var args = ["clean", "--agent-idle", "4h", "--json"]
-        if dryRun { args.append("--dry-run") } else { args.append("--yes") }
+    public func removeService(id: String, unload: Bool = true, deletePlist: Bool = false) async {
+        var args = ["rm", id, "--yes", "--json"]
+        if unload { args.append("--unload") }
+        if deletePlist { args.append("--delete-plist") }
         let res = await CLIApplication.execute(arguments: args) { _ in self.context }
         if res.exitCode != 0 {
             actionError = Self.extractCLIErrorMessage(from: res)
         } else {
             actionError = nil
+        }
+        await refreshNow(forceLaunchd: true)
+    }
+
+    public func previewCleanIdleAgents() async {
+        guard !isCleaningIdle else { return }
+        isCleaningIdle = true
+        defer { isCleaningIdle = false }
+        let res = await CLIApplication.execute(
+            arguments: ["clean", "--agent-idle", "4h", "--dry-run", "--json"]
+        ) { _ in self.context }
+        if res.exitCode != 0 {
+            cleanPreviewResult = nil
+            actionError = Self.extractCLIErrorMessage(from: res)
+            return
+        }
+        if let env = try? CLIJSON.makeDecoder().decode(
+            CleanEnvelopePayload.self,
+            from: Data(res.stdout.utf8)
+        ),
+           let data = env.data {
+            cleanPreviewResult = data
+            actionError = nil
+            if data.totalCandidates == 0 {
+                cleanStatusNotice = "No idle agent trees older than 4h."
+            }
+        }
+    }
+
+    public func dismissCleanPreview() {
+        cleanPreviewResult = nil
+        cleanStatusNotice = nil
+    }
+
+    public func cleanIdleAgents(dryRun: Bool = false) async {
+        guard !isCleaningIdle else { return }
+        isCleaningIdle = true
+        defer { isCleaningIdle = false }
+        var args = ["clean", "--agent-idle", "4h", "--json"]
+        if dryRun { args.append("--dry-run") } else { args.append("--yes") }
+        let res = await CLIApplication.execute(arguments: args) { _ in self.context }
+        cleanPreviewResult = nil
+        if res.exitCode != 0 {
+            actionError = Self.extractCLIErrorMessage(from: res)
+        } else {
+            actionError = nil
+            if let env = try? CLIJSON.makeDecoder().decode(
+                CleanEnvelopePayload.self,
+                from: Data(res.stdout.utf8)
+            ),
+               let data = env.data {
+                cleanStatusNotice = dryRun
+                    ? "\(data.totalCandidates) idle agent(s) eligible."
+                    : "Stopped \(data.stoppedCount)/\(data.totalCandidates) idle agent(s)."
+            }
         }
         await refreshNow()
     }
@@ -266,4 +332,8 @@ extension LoftViewModel {
             actionError = error.localizedDescription
         }
     }
+}
+
+private struct CleanEnvelopePayload: Decodable {
+    let data: CleanResultData?
 }

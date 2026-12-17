@@ -287,19 +287,24 @@ final class LoftViewModelTests: XCTestCase {
     }
 
     @MainActor
-    func testTelemetryRingBufferHealthScoreAndPopoverFilters() {
+    func testTelemetryRingBufferHealthScoreAndPopoverFilters() async {
         let vm = makeViewModel()
-        XCTAssertEqual(vm.healthScore, 100)
-        XCTAssertEqual(vm.healthLabel, "Optimal")
-        for gen in 1...25 {
+        XCTAssertNil(vm.healthScore)
+        XCTAssertEqual(vm.healthLabel, "Scanning…")
+        XCTAssertEqual(vm.telemetryReadiness, .loading)
+        XCTAssertNil(vm.telemetryCPUPercent)
+
+        for gen in 1...20 {
             XCTAssertTrue(vm.applySnapshot(makeTelemetrySnapshot(gen: gen)))
         }
 
-        XCTAssertEqual(vm.memoryHistoryBytes.count, 20)
-        XCTAssertEqual(vm.cpuHistoryPercent.count, 20)
-        XCTAssertEqual(vm.totalActiveCPUPercent, 25.0)
+        XCTAssertEqual(vm.telemetryReadiness, .ready)
+        XCTAssertEqual(vm.memoryHistoryBytes.count, 16)
+        XCTAssertEqual(vm.cpuHistoryPercent.count, 16)
+        XCTAssertEqual(vm.totalActiveCPUPercent, 20.0)
+        XCTAssertEqual(vm.telemetryTreeCount, 0)
         XCTAssertEqual(vm.totalListeningPortCount, 1)
-        XCTAssertEqual(vm.peakFootprintBytes, 25_000_000)
+        XCTAssertEqual(vm.peakFootprintBytes, 20_000_000)
         XCTAssertEqual(vm.topCPUGroup?.title, "DevOne")
         XCTAssertEqual(vm.healthScore, 75)
         XCTAssertEqual(vm.healthLabel, "Attention")
@@ -316,12 +321,15 @@ final class LoftViewModelTests: XCTestCase {
         XCTAssertEqual(vm.filteredAllGroups.count, 2)
         vm.selectedPopoverFilter = .dev
         XCTAssertEqual(vm.filteredAllGroups.count, 1)
+
+        await vm.previewCleanIdleAgents()
+        vm.dismissCleanPreview()
     }
 
     private func makeTelemetrySnapshot(gen: Int) -> ScanSnapshot {
         let alert = AlertItem(
             type: .sustainedHighCPU,
-            severity: gen == 25 ? .critical : .warning,
+            severity: gen == 20 ? .critical : .warning,
             status: .active,
             targetKey: "dev1",
             title: "CPU",
@@ -347,7 +355,7 @@ final class LoftViewModelTests: XCTestCase {
             generation: gen,
             coverage: ScanCoverage(),
             groups: [grp, bg],
-            alerts: gen >= 24 ? [alert] : [],
+            alerts: gen >= 19 ? [alert] : [],
             caddyStatus: CaddyStatus(),
             launchdAvailability: .available
         )

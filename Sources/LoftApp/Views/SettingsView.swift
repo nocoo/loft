@@ -1,3 +1,4 @@
+import AppKit
 import LoftCore
 import SwiftUI
 
@@ -8,134 +9,238 @@ struct SettingsView: View {
     @State private var newProjectRoot = ""
 
     var body: some View {
-        TabView {
-            generalTab.tabItem { Text("General") }
-            discoveryTab.tabItem { Text("Discovery") }
-            alertsTab.tabItem { Text("Alerts & Sampling") }
-            caddyTab.tabItem { Text("Caddy") }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                header
+                generalCard
+                discoveryCard
+                samplingAndAlertsCard
+                caddyCard
+            }
+            .padding(18)
         }
-        .padding(16)
     }
 
-    private var generalTab: some View {
-        Form {
-            Picker("Menu Bar Display", selection: Binding(
-                get: { viewModel.config.ui.menuBarFormat },
-                set: { updateUI { $0.menuBarFormat = $1 }($0) }
-            )) {
-                Text("Icon Only").tag(MenuBarFormat.iconOnly)
-                Text("Count").tag(MenuBarFormat.count)
-                Text("Count & Memory").tag(MenuBarFormat.countAndMemory)
-            }
-            Picker("On Quit Mode A Policy", selection: Binding(
-                get: { viewModel.config.termination.onQuitManagedPolicy },
-                set: { val in mutateConfig { $0.termination.onQuitManagedPolicy = val } }
-            )) {
-                Text("Stop Managed Services").tag(QuitManagedPolicy.stop)
-                Text("Detach & Keep Running").tag(QuitManagedPolicy.detach)
-                Text("Ask on Quit").tag(QuitManagedPolicy.ask)
-            }
-            Toggle("Launch at Login", isOn: Binding(
-                get: { viewModel.config.ui.launchAtLogin },
-                set: { enabled in
-                    mutateConfig { $0.ui.launchAtLogin = enabled }
-                    _ = LoginItemService.shared.apply(enabled: enabled)
-                }
-            ))
-            HStack {
-                Text("System Login Status: \(LoginItemService.shared.currentStatus().rawValue)")
-                    .font(.caption).foregroundStyle(.secondary)
-                Button("Open Settings") { LoginItemService.shared.openSystemLoginSettings() }
-            }
-            HStack {
-                Text("loft CLI: \(symlinkStatus)").font(.caption)
-                Spacer()
-                Button("Install Symlink") {
-                    switch LoginItemService.installCLISymlink() {
-                    case let .success(path): symlinkStatus = path
-                    case let .failure(err): symlinkStatus = err.message
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Settings")
+                .font(.system(size: 18, weight: .bold))
+                .foregroundStyle(LoftTheme.inkPrimary)
+            Text("Menu bar behavior, ownership discovery, sampling thresholds, and Caddy integration.")
+                .font(.system(size: 11.5))
+                .foregroundStyle(LoftTheme.inkSecondary)
+        }
+    }
+
+    private var generalCard: some View {
+        LoftBentoCard(padding: 14) {
+            VStack(alignment: .leading, spacing: 12) {
+                sectionTitle("General & CLI", icon: "slider.horizontal.3")
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Menu Bar Format").font(.system(size: 12.5, weight: .medium))
+                        Text("Preview: \(viewModel.menuBarTitle.isEmpty ? "[Icon Only]" : viewModel.menuBarTitle)")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(LoftTheme.inkTertiary)
                     }
+                    Spacer()
+                    Picker("Menu Bar Display", selection: Binding(
+                        get: { viewModel.config.ui.menuBarFormat },
+                        set: { val in mutateConfig { $0.ui.menuBarFormat = val } }
+                    )) {
+                        Text("Icon Only").tag(MenuBarFormat.iconOnly)
+                        Text("Count").tag(MenuBarFormat.count)
+                        Text("Count & Memory").tag(MenuBarFormat.countAndMemory)
+                    }
+                    .labelsHidden()
+                    .frame(width: 190)
                 }
-            }
-        }
-    }
 
-    private var discoveryTab: some View {
-        Form {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Project Roots").font(.headline)
-                ForEach(viewModel.config.ownership.projectRoots, id: \.self) { root in
-                    HStack {
-                        Text(root).font(.caption.monospaced())
-                        Spacer()
-                        Button("Remove") {
-                            mutateConfig { $0.ownership.projectRoots.removeAll { $0 == root } }
+                Divider().overlay(LoftTheme.dividerColor)
+
+                HStack {
+                    Text("On Quit Mode A Policy").font(.system(size: 12.5, weight: .medium))
+                    Spacer()
+                    Picker("On Quit Mode A Policy", selection: Binding(
+                        get: { viewModel.config.termination.onQuitManagedPolicy },
+                        set: { val in mutateConfig { $0.termination.onQuitManagedPolicy = val } }
+                    )) {
+                        Text("Stop Managed Services").tag(QuitManagedPolicy.stop)
+                        Text("Detach & Keep Running").tag(QuitManagedPolicy.detach)
+                        Text("Ask on Quit").tag(QuitManagedPolicy.ask)
+                    }
+                    .labelsHidden()
+                    .frame(width: 190)
+                }
+
+                Divider().overlay(LoftTheme.dividerColor)
+
+                HStack {
+                    Toggle("Launch at Login", isOn: Binding(
+                        get: { viewModel.config.ui.launchAtLogin },
+                        set: { enabled in
+                            mutateConfig { $0.ui.launchAtLogin = enabled }
+                            _ = LoginItemService.shared.apply(enabled: enabled)
+                        }
+                    ))
+                    Spacer()
+                    Text("Status: \(LoginItemService.shared.currentStatus().rawValue)")
+                        .font(.system(size: 11))
+                        .foregroundStyle(LoftTheme.inkTertiary)
+                    Button("System Settings") { LoginItemService.shared.openSystemLoginSettings() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                }
+
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("CLI Symlink (loft)").font(.system(size: 12.5, weight: .medium))
+                        Text(symlinkStatus)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(LoftTheme.inkTertiary)
+                    }
+                    Spacer()
+                    Button("Install Symlink") {
+                        switch LoginItemService.installCLISymlink() {
+                        case let .success(path): symlinkStatus = path
+                        case let .failure(err): symlinkStatus = err.message
                         }
                     }
-                }
-                HStack {
-                    TextField("~/workspace", text: $newProjectRoot)
-                    Button("Add") {
-                        let trimmed = newProjectRoot.trimmingCharacters(in: .whitespaces)
-                        guard !trimmed.isEmpty else { return }
-                        mutateConfig { $0.ownership.projectRoots.append(trimmed) }
-                        newProjectRoot = ""
-                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
                 }
             }
         }
     }
 
-    private var alertsTab: some View {
-        Form {
-            Stepper(
-                "Foreground Interval: \(viewModel.config.scan.foregroundIntervalSec)s",
-                value: Binding(
-                    get: { viewModel.config.scan.foregroundIntervalSec },
-                    set: { val in mutateConfig { $0.scan.foregroundIntervalSec = val } }
-                ),
-                in: 1...60
-            )
-            Stepper(
-                "Background Interval: \(viewModel.config.scan.backgroundIntervalSec)s",
-                value: Binding(
-                    get: { viewModel.config.scan.backgroundIntervalSec },
-                    set: { val in mutateConfig { $0.scan.backgroundIntervalSec = val } }
-                ),
-                in: 2...300
-            )
-            Stepper(
-                "Memory Warn: \(viewModel.config.alerts.memoryWarnMB) MB",
-                value: Binding(
-                    get: { viewModel.config.alerts.memoryWarnMB },
-                    set: { val in mutateConfig { $0.alerts.memoryWarnMB = val } }
-                ),
-                in: 256...32768,
-                step: 256
-            )
-            Toggle("Desktop Notifications", isOn: Binding(
-                get: { viewModel.config.alerts.desktopNotifications },
-                set: { val in mutateConfig { $0.alerts.desktopNotifications = val } }
-            ))
+    private var discoveryCard: some View {
+        LoftBentoCard(padding: 14) {
+            VStack(alignment: .leading, spacing: 10) {
+                sectionTitle("Ownership Discovery", icon: "folder.badge.gearshape")
+                Text("Project roots whose child runtimes are grouped under Own Dev Projects.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(LoftTheme.inkSecondary)
+
+                ForEach(viewModel.config.ownership.projectRoots, id: \.self) { root in
+                    HStack {
+                        Text(root)
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .foregroundStyle(LoftTheme.inkPrimary)
+                        Spacer()
+                        Button("Remove", role: .destructive) {
+                            mutateConfig { $0.ownership.projectRoots.removeAll { $0 == root } }
+                        }
+                        .buttonStyle(.borderless)
+                        .font(.system(size: 11))
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(LoftTheme.wellSurface, in: RoundedRectangle(cornerRadius: 7))
+                }
+
+                HStack(spacing: 8) {
+                    TextField("~/workspace", text: $newProjectRoot)
+                        .textFieldStyle(.roundedBorder)
+                    Button("Add Path") {
+                        let trimmed = newProjectRoot.trimmingCharacters(in: .whitespaces)
+                        guard !trimmed.isEmpty else { return }
+                        mutateConfig { cfg in
+                            if !cfg.ownership.projectRoots.contains(trimmed) {
+                                cfg.ownership.projectRoots.append(trimmed)
+                            }
+                        }
+                        newProjectRoot = ""
+                    }
+                    .buttonStyle(.bordered)
+                    Button("Choose Folder…") { chooseProjectFolder() }
+                        .buttonStyle(.bordered)
+                }
+            }
         }
     }
 
-    private var caddyTab: some View {
-        Form {
-            Toggle("Enable Read-Only Caddy Admin Discovery", isOn: Binding(
-                get: { viewModel.config.caddy.enabled },
-                set: { val in mutateConfig { $0.caddy.enabled = val } }
-            ))
-            TextField("Admin URL", text: Binding(
-                get: { viewModel.config.caddy.adminURL },
-                set: { val in mutateConfig { $0.caddy.adminURL = val } }
-            ))
+    private var samplingAndAlertsCard: some View {
+        LoftBentoCard(padding: 14) {
+            VStack(alignment: .leading, spacing: 10) {
+                sectionTitle("Sampling & Memory Alerts", icon: "waveform.path.ecg")
+                Stepper(
+                    "Foreground Scan Interval: \(viewModel.config.scan.foregroundIntervalSec)s",
+                    value: Binding(
+                        get: { viewModel.config.scan.foregroundIntervalSec },
+                        set: { val in mutateConfig { $0.scan.foregroundIntervalSec = val } }
+                    ),
+                    in: 1...60
+                )
+                Stepper(
+                    "Background Scan Interval: \(viewModel.config.scan.backgroundIntervalSec)s",
+                    value: Binding(
+                        get: { viewModel.config.scan.backgroundIntervalSec },
+                        set: { val in mutateConfig { $0.scan.backgroundIntervalSec = val } }
+                    ),
+                    in: 2...300
+                )
+                Stepper(
+                    "Memory Warning Threshold: \(viewModel.config.alerts.memoryWarnMB) MB",
+                    value: Binding(
+                        get: { viewModel.config.alerts.memoryWarnMB },
+                        set: { val in mutateConfig { $0.alerts.memoryWarnMB = val } }
+                    ),
+                    in: 256...32768,
+                    step: 256
+                )
+                Toggle("Desktop Notifications", isOn: Binding(
+                    get: { viewModel.config.alerts.desktopNotifications },
+                    set: { val in mutateConfig { $0.alerts.desktopNotifications = val } }
+                ))
+            }
         }
     }
 
-    private func updateUI<T>(_ mutate: @escaping (inout UIConfig, T) -> Void) -> (T) -> Void {
-        { value in
-            mutateConfig { mutate(&$0.ui, value) }
+    private var caddyCard: some View {
+        LoftBentoCard(padding: 14) {
+            VStack(alignment: .leading, spacing: 10) {
+                sectionTitle("Caddy Admin Integration", icon: "network")
+                Toggle("Enable Read-Only Caddy Admin Discovery", isOn: Binding(
+                    get: { viewModel.config.caddy.enabled },
+                    set: { val in mutateConfig { $0.caddy.enabled = val } }
+                ))
+                HStack {
+                    Text("Admin URL").font(.system(size: 12.5, weight: .medium))
+                    Spacer()
+                    TextField("http://127.0.0.1:2019", text: Binding(
+                        get: { viewModel.config.caddy.adminURL },
+                        set: { val in mutateConfig { $0.caddy.adminURL = val } }
+                    ))
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 240)
+                }
+            }
+        }
+    }
+
+    private func sectionTitle(_ title: String, icon: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(LoftTheme.cobalt)
+            Text(title)
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(LoftTheme.inkPrimary)
+        }
+    }
+
+    private func chooseProjectFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Add Root"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let path = url.path
+        mutateConfig { cfg in
+            if !cfg.ownership.projectRoots.contains(path) {
+                cfg.ownership.projectRoots.append(path)
+            }
         }
     }
 

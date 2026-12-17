@@ -4,30 +4,24 @@ import SwiftUI
 struct PopoverView: View {
     @Bindable var viewModel: LoftViewModel
     let onOpenMainWindow: (MainWindowTab) -> Void
+    let onOpenAddService: () -> Void
     let onOpenServiceLogs: (ServiceDefinition) -> Void
+    let onSaveGroup: (ServiceGroup) -> Void
 
     var body: some View {
+        let display = viewModel.popoverDisplayData()
         ZStack {
             VisualEffectSurface(material: .popover, blendingMode: .behindWindow)
             LoftTheme.canvasTint
             VStack(spacing: 10) {
-                PopoverHeroHeaderView(viewModel: viewModel, onOpenMainWindow: onOpenMainWindow)
+                PopoverHeroHeaderView(
+                    viewModel: viewModel,
+                    onOpenAddService: onOpenAddService
+                ) { onOpenMainWindow(.allPorts) }
                 PopoverTelemetryGridView(viewModel: viewModel)
-                if let actionErr = viewModel.actionError {
-                    bannerRow(text: actionErr, tint: LoftTheme.coral, icon: "xmark.octagon.fill", dismissable: true)
-                } else if let scanErr = viewModel.scanError {
-                    bannerRow(text: scanErr, tint: LoftTheme.coral, icon: "xmark.octagon.fill", dismissable: false)
-                } else if let firstAlert = viewModel.allAlerts.first {
-                    let tint = viewModel.hasCriticalAlert ? LoftTheme.coral : LoftTheme.amber
-                    bannerRow(
-                        text: "\(viewModel.allAlerts.count) alert(s): \(firstAlert.message)",
-                        tint: tint,
-                        icon: "exclamationmark.triangle.fill",
-                        dismissable: false
-                    )
-                }
-                PopoverControlsBarView(viewModel: viewModel)
-                processTableCard
+                statusBannerStack
+                PopoverControlsBarView(viewModel: viewModel, counts: display.counts)
+                processTableCard(items: display.groups)
                 footerDock
             }
             .padding(14)
@@ -35,31 +29,85 @@ struct PopoverView: View {
         .frame(width: 420, height: 640)
     }
 
-    private var processTableCard: some View {
-        let items = viewModel.filteredAllGroups
-        return LoftBentoCard(padding: 6) {
+    @ViewBuilder
+    private var statusBannerStack: some View {
+        if let actionErr = viewModel.actionError {
+            bannerRow(text: actionErr, tint: LoftTheme.coral, icon: "xmark.octagon.fill", dismissable: true)
+        } else if let scanErr = viewModel.scanError {
+            bannerRow(text: scanErr, tint: LoftTheme.coral, icon: "xmark.octagon.fill", dismissable: false)
+        } else if let firstAlert = viewModel.allAlerts.first {
+            let tint = viewModel.hasCriticalAlert ? LoftTheme.coral : LoftTheme.amber
+            bannerRow(
+                text: "\(viewModel.allAlerts.count) alert(s): \(firstAlert.message)",
+                tint: tint,
+                icon: "exclamationmark.triangle.fill",
+                dismissable: false
+            )
+        } else if let preview = viewModel.cleanPreviewResult, preview.totalCandidates > 0 {
+            cleanConfirmBanner(candidates: preview.totalCandidates)
+        } else if let notice = viewModel.cleanStatusNotice {
+            bannerRow(
+                text: notice,
+                tint: LoftTheme.mint,
+                icon: "checkmark.circle.fill",
+                dismissable: false
+            ) { viewModel.dismissCleanPreview() }
+        }
+    }
+
+    private func cleanConfirmBanner(candidates: Int) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "sparkles")
+                .font(.system(size: 11.5))
+                .foregroundStyle(LoftTheme.amber)
+            Text("Stop \(candidates) agent tree(s) idle >4h?")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(LoftTheme.inkPrimary)
+            Spacer()
+            Button("Cancel") { viewModel.dismissCleanPreview() }
+                .buttonStyle(.borderless)
+                .font(.system(size: 11))
+            Button("Confirm") { Task { await viewModel.cleanIdleAgents(dryRun: false) } }
+                .buttonStyle(.borderedProminent)
+                .tint(LoftTheme.amber)
+                .controlSize(.mini)
+                .disabled(viewModel.isCleaningIdle)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(LoftTheme.amber.opacity(0.14), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(LoftTheme.amber.opacity(0.30), lineWidth: 0.75)
+        )
+    }
+
+    private func processTableCard(items: [ServiceGroup]) -> some View {
+        LoftBentoCard(padding: 6) {
             VStack(spacing: 0) {
-                HStack {
+                HStack(spacing: LoftMetrics.rowSpacing) {
                     Text("Processes & Ports")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(LoftTheme.inkSecondary)
-                    Spacer()
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     Text("MEM")
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(LoftTheme.inkTertiary)
-                        .frame(width: 64, alignment: .trailing)
+                        .frame(width: LoftMetrics.memColWidth, alignment: .trailing)
                     Text("CPU")
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(LoftTheme.inkTertiary)
-                        .frame(width: 48, alignment: .trailing)
+                        .frame(width: LoftMetrics.cpuColWidth, alignment: .trailing)
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
 
                 Divider().overlay(LoftTheme.dividerColor)
 
-                if viewModel.snapshot == nil {
+                if viewModel.telemetryReadiness == .loading {
                     loadingState
+                } else if viewModel.telemetryReadiness == .failed {
+                    failedState
                 } else if items.isEmpty {
                     emptyState
                 } else {
@@ -69,7 +117,8 @@ struct PopoverView: View {
                                 PopoverGroupCardView(
                                     group: group,
                                     viewModel: viewModel,
-                                    onOpenLogs: onOpenServiceLogs
+                                    onOpenLogs: onOpenServiceLogs,
+                                    onSaveGroup: onSaveGroup
                                 )
                             }
                         }
@@ -87,6 +136,25 @@ struct PopoverView: View {
             Text("Scanning ports & process trees…")
                 .font(.system(size: 12))
                 .foregroundStyle(LoftTheme.inkTertiary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.vertical, 28)
+    }
+
+    private var failedState: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(.system(size: 20))
+                .foregroundStyle(LoftTheme.coral)
+            Text("Scan failed")
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(LoftTheme.inkPrimary)
+            Button("Retry Scan") {
+                Task { await viewModel.refreshNow(forceLaunchd: true, forceCaddy: true) }
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(LoftTheme.cobalt)
+            .controlSize(.small)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.vertical, 28)
@@ -116,7 +184,13 @@ struct PopoverView: View {
         .padding(.vertical, 28)
     }
 
-    private func bannerRow(text: String, tint: Color, icon: String, dismissable: Bool) -> some View {
+    private func bannerRow(
+        text: String,
+        tint: Color,
+        icon: String,
+        dismissable: Bool,
+        onDismissCustom: (() -> Void)? = nil
+    ) -> some View {
         HStack(spacing: 7) {
             Image(systemName: icon)
                 .font(.system(size: 11.5))
@@ -126,14 +200,17 @@ struct PopoverView: View {
                 .foregroundStyle(LoftTheme.inkPrimary)
                 .lineLimit(2)
             Spacer()
-            if dismissable {
-                Button { viewModel.dismissActionError() } label: {
+            if dismissable || onDismissCustom != nil {
+                Button {
+                    if let onDismissCustom { onDismissCustom() } else { viewModel.dismissActionError() }
+                } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(LoftTheme.inkSecondary)
                 }
                 .buttonStyle(.plain)
-                .help("Dismiss Error")
+                .help("Dismiss")
+                .accessibilityLabel("Dismiss Banner")
             }
         }
         .padding(.horizontal, 10)
@@ -147,38 +224,38 @@ struct PopoverView: View {
 
     private var footerDock: some View {
         let caddy = viewModel.snapshot?.caddyStatus ?? CaddyStatus()
+        let caddyOnline = viewModel.snapshot != nil && caddy.reachable
         return LoftBentoCard(padding: 9, cornerRadius: 12) {
             HStack(spacing: 8) {
                 Button { onOpenMainWindow(.caddy) } label: {
                     HStack(spacing: 6) {
                         Circle()
-                            .fill(caddy.reachable ? LoftTheme.mint : LoftTheme.inkTertiary)
+                            .fill(caddyOnline ? LoftTheme.mint : LoftTheme.inkTertiary)
                             .frame(width: 7, height: 7)
-                        Text(caddy.reachable ? "Caddy · \(caddy.routeCount) routes" : "Caddy offline")
+                        Text(caddyOnline ? "Caddy · \(caddy.routeCount) routes" : "Caddy offline")
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(LoftTheme.inkSecondary)
                             .monospacedDigit()
                     }
                 }
                 .buttonStyle(.plain)
+                .help("Inspect Caddy Routes")
+
                 Spacer()
                 Button {
-                    Task { await viewModel.cleanIdleAgents(dryRun: false) }
+                    Task { await viewModel.previewCleanIdleAgents() }
                 } label: {
-                    Label("Clean Idle", systemImage: "sparkles")
+                    Label(viewModel.isCleaningIdle ? "Checking…" : "Clean Idle", systemImage: "sparkles")
                         .font(.system(size: 11, weight: .medium))
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .help("Clean idle coding-agent processes")
+                .disabled(viewModel.isCleaningIdle)
+                .help("Preview and stop agent trees idle over 4 hours")
 
-                Button { onOpenMainWindow(.allPorts) } label: {
-                    Label("Dashboard", systemImage: "macwindow")
-                        .font(.system(size: 11, weight: .medium))
+                LoftGhostIconButton(systemImage: "gearshape", help: "Settings") {
+                    onOpenMainWindow(.settings)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(LoftTheme.cobalt)
-                .controlSize(.small)
             }
         }
     }

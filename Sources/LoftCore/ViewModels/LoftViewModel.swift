@@ -15,6 +15,9 @@ public final class LoftViewModel {
     public private(set) var pendingForceTokens: [String: ForceCloseToken] = [:]
     public private(set) var memoryHistoryBytes: [UInt64] = []
     public private(set) var cpuHistoryPercent: [Double] = []
+    public internal(set) var cleanPreviewResult: CleanResultData?
+    public var isCleaningIdle: Bool = false
+    public var cleanStatusNotice: String?
     public var actionError: String?
     public var scanError: String?
     public var lastError: String? { actionError ?? scanError }
@@ -106,22 +109,40 @@ public final class LoftViewModel {
         }
     }
 
-    private func sortGroups(_ groups: [ServiceGroup]) -> [ServiceGroup] {
+    public func sortGroups(_ groups: [ServiceGroup]) -> [ServiceGroup] {
         switch sortOrder {
         case .memoryDesc:
-            return groups.sorted { $0.totalFootprintBytes > $1.totalFootprintBytes }
+            return groups.sorted {
+                if $0.totalFootprintBytes != $1.totalFootprintBytes {
+                    return $0.totalFootprintBytes > $1.totalFootprintBytes
+                }
+                return $0.projectKey < $1.projectKey
+            }
         case .cpuDesc:
-            return groups.sorted { ($0.totalCPUPercent ?? -1) > ($1.totalCPUPercent ?? -1) }
+            return groups.sorted {
+                let lhs = $0.totalCPUPercent ?? -1
+                let rhs = $1.totalCPUPercent ?? -1
+                if lhs != rhs { return lhs > rhs }
+                return $0.projectKey < $1.projectKey
+            }
         case .portAsc:
             return groups.sorted {
-                ($0.listeningSockets.first?.port ?? Int.max) < ($1.listeningSockets.first?.port ?? Int.max)
+                let lhs = $0.listeningSockets.first?.port ?? Int.max
+                let rhs = $1.listeningSockets.first?.port ?? Int.max
+                if lhs != rhs { return lhs < rhs }
+                return $0.projectKey < $1.projectKey
             }
         case .nameAsc:
-            return groups.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+            return groups.sorted {
+                let cmp = $0.title.localizedCaseInsensitiveCompare($1.title)
+                return cmp == .orderedSame ? $0.projectKey < $1.projectKey : cmp == .orderedAscending
+            }
         case .uptimeDesc:
             return groups.sorted {
-                ($0.trees.first?.root.startTimeEpochUs ?? Int64.max)
-                    < ($1.trees.first?.root.startTimeEpochUs ?? Int64.max)
+                let lhs = $0.trees.first?.root.startTimeEpochUs ?? Int64.max
+                let rhs = $1.trees.first?.root.startTimeEpochUs ?? Int64.max
+                if lhs != rhs { return lhs < rhs }
+                return $0.projectKey < $1.projectKey
             }
         }
     }
@@ -132,13 +153,24 @@ public final class LoftViewModel {
         latestGeneration = newSnapshot.generation
         snapshot = newSnapshot
         appendTelemetrySample()
-        let activeKeys = Set(newSnapshot.groups.map(\.projectKey))
-        pendingForceTokens = pendingForceTokens.filter { activeKeys.contains($0.key) || !$0.value.consumed }
+        pruneStaleForceTokens(against: newSnapshot)
         let now = context.clock.nowDate()
         for alert in newSnapshot.alerts where alert.status == .active && shouldNotify(alert: alert, now: now) {
             onAlertTriggered?(alert)
         }
         return true
+    }
+
+    private func pruneStaleForceTokens(against snap: ScanSnapshot) {
+        let nowEpoch = context.clock.nowDate().timeIntervalSince1970
+        let activeGroups = snap.groups.filter { $0.serviceState != .stopped && !$0.trees.isEmpty }
+        let activeLiveKeys = Set(activeGroups.map(\.projectKey))
+        let activeLivePIDs = Set(activeGroups.flatMap(\.trees).flatMap(\.allNodes).map(\.pid))
+        pendingForceTokens = pendingForceTokens.filter { key, token in
+            guard !token.consumed && token.expiresAtEpochSec > nowEpoch else { return false }
+            return activeLiveKeys.contains(key)
+                || token.survivingInstances.contains { activeLivePIDs.contains($0.pid) }
+        }
     }
 
     public func shouldNotify(alert: AlertItem, now: Date) -> Bool {
@@ -224,12 +256,14 @@ public final class LoftViewModel {
 
     private func appendTelemetrySample() {
         memoryHistoryBytes.append(activeTotalFootprintBytes)
-        if memoryHistoryBytes.count > 20 {
-            memoryHistoryBytes.removeFirst(memoryHistoryBytes.count - 20)
+        if memoryHistoryBytes.count > 16 {
+            memoryHistoryBytes.removeFirst(memoryHistoryBytes.count - 16)
         }
-        cpuHistoryPercent.append(totalActiveCPUPercent)
-        if cpuHistoryPercent.count > 20 {
-            cpuHistoryPercent.removeFirst(cpuHistoryPercent.count - 20)
+        if let cpu = telemetryCPUPercent {
+            cpuHistoryPercent.append(cpu)
+            if cpuHistoryPercent.count > 16 {
+                cpuHistoryPercent.removeFirst(cpuHistoryPercent.count - 16)
+            }
         }
     }
 }

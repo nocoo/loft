@@ -4,6 +4,7 @@ import SwiftUI
 struct SaveServiceSheetView: View {
     let group: ServiceGroup
     @Bindable var viewModel: LoftViewModel
+    var onClose: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
 
     @State private var selectedTreeID: String?
@@ -15,9 +16,10 @@ struct SaveServiceSheetView: View {
     @State private var localError: String?
     @State private var isSaving = false
 
-    init(group: ServiceGroup, viewModel: LoftViewModel) {
+    init(group: ServiceGroup, viewModel: LoftViewModel, onClose: (() -> Void)? = nil) {
         self.group = group
         self.viewModel = viewModel
+        self.onClose = onClose
         let singleTree = group.trees.count == 1 ? group.trees.first : nil
         let draft = singleTree.map { SaveServiceDraft.from(group: group, tree: $0) }
         _selectedTreeID = State(initialValue: singleTree?.id)
@@ -30,46 +32,88 @@ struct SaveServiceSheetView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Save Process as Loft Service").font(.headline)
-            if group.trees.count > 1 {
-                Picker("Process Tree", selection: $selectedTreeID) {
-                    Text("Select a process tree...").tag(nil as String?)
-                    ForEach(group.trees, id: \.id) { tree in
-                        let ports = tree.listeningSockets.map { ":\($0.port)" }.joined(separator: ",")
-                        Text("pid \(tree.root.pid) · \(tree.root.name) \(ports)")
-                            .tag(tree.id as String?)
-                    }
-                }
-                .onChange(of: selectedTreeID) { _, newID in
-                    if let newID, let tree = group.trees.first(where: { $0.id == newID }) {
-                        let draft = SaveServiceDraft.from(group: group, tree: tree)
-                        workingDirectory = draft.cwd
-                        commandLine = CommandTokenizer.format(draft.command)
-                        portsText = draft.expectedPorts.map(String.init).joined(separator: ", ")
-                    }
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                LoftGroupIconView(descriptor: group.logo, size: 30)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Save Process as Loft Service")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(LoftTheme.inkPrimary)
+                    Text("Promote this discovered tree to a persistent Mode A definition.")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(LoftTheme.inkSecondary)
                 }
             }
-            TextField("Service ID (e.g. raven)", text: $serviceID)
-            TextField("Display Name", text: $displayName)
-            TextField("Working Directory", text: $workingDirectory)
-            TextField("Command", text: $commandLine)
-            TextField("Expected Ports (comma separated)", text: $portsText)
+
+            LoftBentoCard(padding: 12) {
+                VStack(alignment: .leading, spacing: 10) {
+                    if group.trees.count > 1 {
+                        treePicker
+                    }
+                    labeledField("Service ID (slug)", placeholder: "e.g. raven", text: $serviceID)
+                    labeledField("Display Name", placeholder: group.title, text: $displayName)
+                    labeledField("Working Directory", placeholder: "/Users/...", text: $workingDirectory)
+                    labeledField("Command", placeholder: "bun run start", text: $commandLine)
+                    labeledField("Expected Ports", placeholder: "3000, 3001", text: $portsText)
+                }
+            }
+
             if let errorMsg = localError ?? viewModel.actionError {
                 Text(errorMsg)
-                    .font(.caption)
-                    .foregroundStyle(.red)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(LoftTheme.coral)
             }
+
             HStack {
-                Button("Cancel") { dismiss() }
+                Button("Cancel") { closeSheet() }
                 Spacer()
-                Button(isSaving ? "Saving..." : "Save Service") { submit() }
+                Button(isSaving ? "Saving…" : "Save Service") { submit() }
                     .buttonStyle(.borderedProminent)
+                    .tint(LoftTheme.cobalt)
                     .disabled(isSaving || (group.trees.count > 1 && selectedTreeID == nil))
             }
         }
-        .padding(16)
-        .frame(width: 420)
+        .padding(18)
+        .frame(width: 450)
+        .onAppear {
+            localError = nil
+            viewModel.dismissActionError()
+        }
+    }
+
+    private var treePicker: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text("Target Process Tree")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(LoftTheme.inkSecondary)
+            Picker("Process Tree", selection: $selectedTreeID) {
+                Text("Select a process tree…").tag(nil as String?)
+                ForEach(group.trees, id: \.id) { tree in
+                    let ports = tree.listeningSockets.map { ":\($0.port)" }.joined(separator: ",")
+                    Text("pid \(tree.root.pid) · \(tree.root.name) \(ports)")
+                        .tag(tree.id as String?)
+                }
+            }
+            .labelsHidden()
+            .onChange(of: selectedTreeID) { _, newID in
+                if let newID, let tree = group.trees.first(where: { $0.id == newID }) {
+                    let draft = SaveServiceDraft.from(group: group, tree: tree)
+                    workingDirectory = draft.cwd
+                    commandLine = CommandTokenizer.format(draft.command)
+                    portsText = draft.expectedPorts.map(String.init).joined(separator: ", ")
+                }
+            }
+        }
+    }
+
+    private func labeledField(_ label: String, placeholder: String, text: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(LoftTheme.inkSecondary)
+            TextField(placeholder, text: text)
+                .textFieldStyle(.roundedBorder)
+        }
     }
 
     private func submit() {
@@ -83,7 +127,8 @@ struct SaveServiceSheetView: View {
             return
         }
         let args = CommandTokenizer.parse(commandLine)
-        guard !workingDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !args.isEmpty else {
+        let cwd = workingDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cwd.isEmpty, !args.isEmpty else {
             localError = "Working directory and command are required."
             return
         }
@@ -95,14 +140,19 @@ struct SaveServiceSheetView: View {
         let draft = SaveServiceDraft(
             id: trimmedID,
             name: displayName.isEmpty ? trimmedID : displayName,
-            cwd: workingDirectory,
+            cwd: cwd,
             command: args,
             expectedPorts: ports
         )
         Task {
             let ok = await viewModel.saveTreeAsService(draft: draft)
             isSaving = false
-            if ok { dismiss() }
+            if ok { closeSheet() }
         }
+    }
+
+    private func closeSheet() {
+        viewModel.dismissActionError()
+        if let onClose { onClose() } else { dismiss() }
     }
 }
