@@ -1,8 +1,6 @@
 #!/bin/bash
-# Pre-commit gate: staged G1 Secrets + index snapshot S1/S2/S3 + L1 Unit + 90% coverage.
+# Pre-commit gate: staged G1 Secrets + index snapshot S1/S2/S3 + L1 Unit + 90/90/85 coverage.
 set -euo pipefail
-
-echo "=== Pre-commit: S1, S2, S3, G1, L1 ==="
 
 snapshot=""
 cleanup() {
@@ -24,14 +22,35 @@ if [ -z "${DEVELOPER_DIR:-}" ] && [ -d "/Applications/Xcode.app/Contents/Develop
     export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
 fi
 
-echo "▶ [G1] Running gitleaks (staged)..."
-command -v gitleaks >/dev/null 2>&1 || { echo "✗ gitleaks not installed" >&2; exit 1; }
+echo "[G1] gitleaks staged scan"
+command -v gitleaks >/dev/null 2>&1 || { echo "gitleaks not installed" >&2; exit 1; }
 gitleaks protect --staged --no-banner --redact
-echo "✓ [G1] gitleaks passed"
 
-snapshot=$(mktemp -d /tmp/loft-idx-XXXXXX)
+staged_files="$(git diff --cached --name-only)"
+docs_only=1
+if [ -z "$staged_files" ]; then
+    docs_only=0
+else
+    while IFS= read -r file; do
+        [ -z "$file" ] && continue
+        case "$file" in
+            *.md|*.txt|LICENSE)
+                ;;
+            *)
+                docs_only=0
+                break
+                ;;
+        esac
+    done <<< "$staged_files"
+fi
+if [ "$docs_only" -eq 1 ]; then
+    echo "Pre-commit passed (docs-only fast path): G1"
+    exit 0
+fi
+
+snapshot="$(mktemp -d /tmp/loft-idx-XXXXXX)"
 git checkout-index --all --prefix="$snapshot/"
-repo=$(git rev-parse --show-toplevel)
+repo="$(git rev-parse --show-toplevel)"
 script_dir="$(cd "$(dirname "$0")" && pwd)"
 
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX
@@ -44,18 +63,19 @@ export CLANG_MODULE_CACHE_PATH="$module_cache"
 cd "$snapshot"
 
 if command -v actionlint >/dev/null 2>&1 && [ -d ".github/workflows" ]; then
-    echo "▶ [S3] Running actionlint..."
+    echo "[S3] actionlint"
     actionlint -shellcheck= -pyflakes= .github/workflows/*.yml
-    echo "✓ [S3] actionlint passed"
 fi
 
-echo "▶ [S2] Running SwiftLint (strict)..."
-command -v swiftlint >/dev/null 2>&1 || { echo "✗ swiftlint not installed" >&2; exit 1; }
+echo "[S2] swiftlint --strict"
+command -v swiftlint >/dev/null 2>&1 || { echo "swiftlint not installed" >&2; exit 1; }
 swiftlint lint --strict
-echo "✓ [S2] SwiftLint passed"
 
-echo "▶ [S1 + L1] Running unit tests with coverage..."
+echo "[S1] swift build --build-tests -Xswiftc -warnings-as-errors"
+swift build --build-tests -Xswiftc -warnings-as-errors
+
+echo "[L1] unit tests + coverage (90/90/85)"
 swift test --enable-code-coverage --filter LoftCoreTests
-"$script_dir/check-coverage.sh" 90
+bash "$script_dir/check-coverage.sh" 90 90 85
 
-echo "=== Pre-commit passed: S1 ✓ S2 ✓ S3 ✓ G1 ✓ L1 ✓ ==="
+echo "Pre-commit passed: S1 S2 S3 G1 L1"
