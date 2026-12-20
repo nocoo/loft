@@ -38,8 +38,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         window.backgroundColor = .clear
         window.isOpaque = false
         window.isReleasedWhenClosed = false
-        window.contentMinSize = NSSize(width: 900, height: 620)
-        window.setContentSize(NSSize(width: 1_040, height: 740))
+        window.contentMinSize = NSSize(width: 980, height: 640)
+        window.setContentSize(NSSize(width: 1_160, height: 780))
         window.center()
         window.setFrameAutosaveName("Loft Workspace")
         super.init()

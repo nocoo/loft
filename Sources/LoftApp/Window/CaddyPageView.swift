@@ -2,18 +2,27 @@ import AppKit
 import LoftCore
 import SwiftUI
 
+private enum CaddySortColumn: Hashable {
+    case priority
+    case host
+    case upstream
+    case proto
+}
+
 struct CaddyPageView: View {
     @Bindable var viewModel: LoftViewModel
     let onOpenSettings: () -> Void
 
     @State private var routeQuery = ""
+    @State private var sortColumn: CaddySortColumn = .priority
+    @State private var sortAscending = true
     @State private var copiedURL: String?
     @FocusState private var searchFocused: Bool
 
     var body: some View {
         let caddy = viewModel.snapshot?.caddyStatus ?? CaddyStatus()
         let activePorts = Set((viewModel.snapshot?.groups ?? []).flatMap { $0.listeningSockets.map(\.port) })
-        let filtered = filteredRoutes(caddy.routes)
+        let sorted = sortedRoutes(filteredRoutes(caddy.routes), activePorts: activePorts)
         let badge = statusInfo(caddy: caddy)
 
         VStack(alignment: .leading, spacing: 14) {
@@ -32,14 +41,34 @@ struct CaddyPageView: View {
                 )
             }
 
-            LoftSearchField(
-                placeholder: "Filter domain or upstream port… (⌘F)",
-                text: $routeQuery,
-                height: 36,
-                isFocused: $searchFocused
-            )
+            HStack(spacing: 10) {
+                LoftSearchField(
+                    placeholder: "Filter domain or upstream port… (⌘F)",
+                    text: $routeQuery,
+                    height: 36,
+                    isFocused: $searchFocused
+                )
+                LoftSelectMenu(
+                    title: "Sort Routes",
+                    options: [
+                        (CaddySortColumn.priority, "Priority (Live First)"),
+                        (.host, "Domain A–Z"),
+                        (.upstream, "Upstream Port"),
+                        (.proto, "Protocol")
+                    ],
+                    selection: Binding(
+                        get: { sortColumn },
+                        set: { col in
+                            sortColumn = col
+                            sortAscending = true
+                        }
+                    ),
+                    width: 174,
+                    compact: true
+                )
+            }
 
-            routesTable(caddy: caddy, routes: filtered, activePorts: activePorts)
+            routesTable(caddy: caddy, routes: sorted, activePorts: activePorts)
         }
         .background(
             Button { searchFocused = true } label: { EmptyView() }
@@ -50,34 +79,23 @@ struct CaddyPageView: View {
         )
     }
 
+    private func toggleSort(_ column: CaddySortColumn) {
+        if sortColumn == column {
+            sortAscending.toggle()
+        } else {
+            sortColumn = column
+            sortAscending = true
+        }
+    }
+
     private func routesTable(caddy: CaddyStatus, routes: [CaddyRoute], activePorts: Set<Int>) -> some View {
         VStack(spacing: 0) {
             if !viewModel.config.caddy.enabled {
-                emptyState(
-                    symbol: "network.slash",
-                    title: "Caddy discovery is disabled",
-                    detail: "Enable read-only Caddy Admin discovery in Settings."
-                ) {
-                    Button("Enable in Settings", action: onOpenSettings)
-                        .buttonStyle(LoftButtonStyle(role: .primary, compact: true))
-                }
+                disabledCaddyView
             } else if viewModel.telemetryReadiness == .loading {
-                VStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text("Querying Caddy Admin API…")
-                        .font(LoftPalette.caption)
-                        .foregroundStyle(LoftPalette.detail)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                loadingCaddyView
             } else if !caddy.reachable {
-                emptyState(
-                    symbol: "network.slash",
-                    title: "Caddy Admin API is unreachable",
-                    detail: caddy.errorMessage ?? "Start Caddy or verify the Admin API URL in Settings."
-                ) {
-                    Button("Retry") { Task { await viewModel.refreshNow(forceCaddy: true) } }
-                        .buttonStyle(LoftButtonStyle(role: .primary, compact: true))
-                }
+                unreachableCaddyView(caddy: caddy)
             } else if routes.isEmpty {
                 emptyState(
                     symbol: "magnifyingglass",
@@ -87,6 +105,8 @@ struct CaddyPageView: View {
                     EmptyView()
                 }
             } else {
+                tableHeader
+                Divider()
                 ScrollView {
                     LazyVStack(spacing: 2) {
                         ForEach(routes, id: \.self) { route in
@@ -100,6 +120,81 @@ struct CaddyPageView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .loftSurface()
+    }
+
+    private var disabledCaddyView: some View {
+        emptyState(
+            symbol: "network.slash",
+            title: "Caddy discovery is disabled",
+            detail: "Enable read-only Caddy Admin discovery in Settings."
+        ) {
+            Button("Enable in Settings", action: onOpenSettings)
+                .buttonStyle(LoftButtonStyle(role: .primary, compact: true))
+        }
+    }
+
+    private var loadingCaddyView: some View {
+        VStack(spacing: 8) {
+            ProgressView().controlSize(.small)
+            Text("Querying Caddy Admin API…")
+                .font(LoftPalette.caption)
+                .foregroundStyle(LoftPalette.detail)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func unreachableCaddyView(caddy: CaddyStatus) -> some View {
+        emptyState(
+            symbol: "network.slash",
+            title: "Caddy Admin API is unreachable",
+            detail: caddy.errorMessage ?? "Start Caddy or verify the Admin API URL in Settings."
+        ) {
+            Button("Retry") { Task { await viewModel.refreshNow(forceCaddy: true) } }
+                .buttonStyle(LoftButtonStyle(role: .primary, compact: true))
+        }
+    }
+
+    private var tableHeader: some View {
+        HStack(spacing: 12) {
+            SortableColumnHeader(
+                title: "DOMAIN",
+                active: sortColumn == .host,
+                ascending: sortAscending,
+                alignment: .leading
+            ) { toggleSort(.host) }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            SortableColumnHeader(
+                title: "UPSTREAM",
+                active: sortColumn == .upstream,
+                ascending: sortAscending,
+                alignment: .leading
+            ) { toggleSort(.upstream) }
+                .frame(width: 170, alignment: .leading)
+
+            SortableColumnHeader(
+                title: "STATUS",
+                active: sortColumn == .priority,
+                ascending: sortAscending,
+                alignment: .leading
+            ) { toggleSort(.priority) }
+                .frame(width: 124, alignment: .leading)
+
+            SortableColumnHeader(
+                title: "PROTO",
+                active: sortColumn == .proto,
+                ascending: sortAscending,
+                alignment: .trailing
+            ) { toggleSort(.proto) }
+                .frame(width: 64, alignment: .trailing)
+
+            Text("ACTION")
+                .font(LoftPalette.micro)
+                .foregroundStyle(LoftPalette.muted)
+                .frame(width: 68, alignment: .trailing)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 9)
     }
 
     private func emptyState<Action: View>(
@@ -117,6 +212,7 @@ struct CaddyPageView: View {
             Text(detail)
                 .font(LoftPalette.caption)
                 .foregroundStyle(LoftPalette.detail)
+                .multilineTextAlignment(.center)
             action()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -125,51 +221,114 @@ struct CaddyPageView: View {
 
     private func routeRow(_ route: CaddyRoute, activePorts: Set<Int>) -> some View {
         let state = upstreamState(for: route, activePorts: activePorts)
-        let isCopied = copiedURL == route.clickableURL && route.clickableURL != nil
-        return HStack(spacing: 10) {
-            Circle()
-                .fill(state.tint)
-                .frame(width: 7, height: 7)
+        return HStack(spacing: 12) {
+            routeHostCell(route: route, tint: state.tint)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            Text(route.upstreamDial)
+                .font(LoftPalette.mono)
+                .foregroundStyle(LoftPalette.detail)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(width: 170, alignment: .leading)
+
+            StatusPill(text: state.label, tint: state.tint)
+                .frame(width: 124, alignment: .leading)
+
+            Text(route.routeProtocol.rawValue.uppercased())
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(LoftPalette.muted)
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(width: 64, alignment: .trailing)
+
+            routeCopyCell(for: route)
+                .frame(width: 68, alignment: .trailing)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+    }
+
+    private func routeHostCell(route: CaddyRoute, tint: Color) -> some View {
+        HStack(spacing: 8) {
+            Circle().fill(tint).frame(width: 7, height: 7)
             if let urlStr = route.clickableURL, let url = URL(string: urlStr) {
                 Link(route.host, destination: url)
                     .font(.system(size: 13, weight: .semibold, design: .monospaced))
                     .foregroundStyle(LoftPalette.accent)
+                    .fixedSize(horizontal: false, vertical: true)
             } else {
                 Text(route.host)
                     .font(.system(size: 13, weight: .semibold, design: .monospaced))
-            }
-            Image(systemName: "arrow.right")
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(LoftPalette.muted)
-            Text(route.upstreamDial)
-                .font(LoftPalette.mono)
-                .foregroundStyle(LoftPalette.detail)
-            Spacer()
-            StatusPill(text: state.label, tint: state.tint)
-            Text(route.routeProtocol.rawValue.uppercased())
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(LoftPalette.muted)
-            if let urlStr = route.clickableURL {
-                Button(isCopied ? "Copied" : "Copy") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(urlStr, forType: .string)
-                    copiedURL = urlStr
-                }
-                .buttonStyle(LoftButtonStyle(role: .secondary, compact: true, horizontalPadding: 10))
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+    }
+
+    @ViewBuilder
+    private func routeCopyCell(for route: CaddyRoute) -> some View {
+        if let urlStr = route.clickableURL {
+            let isCopied = copiedURL == urlStr
+            Button(isCopied ? "Copied" : "Copy") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(urlStr, forType: .string)
+                copiedURL = urlStr
+            }
+            .buttonStyle(LoftButtonStyle(role: .secondary, compact: true, horizontalPadding: 10))
+        } else {
+            Text("—")
+                .font(LoftPalette.micro)
+                .foregroundStyle(LoftPalette.muted)
+        }
+    }
+
+    private func priorityRank(for route: CaddyRoute, activePorts: Set<Int>) -> Int {
+        guard let port = route.upstreamPort else { return 3 }
+        switch route.scope {
+        case .local:
+            return activePorts.contains(port) ? 0 : 1
+        case .remote:
+            return 2
+        }
+    }
+
+    private func sortedRoutes(_ routes: [CaddyRoute], activePorts: Set<Int>) -> [CaddyRoute] {
+        routes.sorted { lhs, rhs in
+            let asc = sortAscending
+            switch sortColumn {
+            case .priority:
+                let lRank = priorityRank(for: lhs, activePorts: activePorts)
+                let rRank = priorityRank(for: rhs, activePorts: activePorts)
+                if lRank != rRank { return asc ? lRank < rRank : lRank > rRank }
+                return lhs.host.localizedCaseInsensitiveCompare(rhs.host) == .orderedAscending
+            case .host:
+                let cmp = lhs.host.localizedCaseInsensitiveCompare(rhs.host)
+                if cmp != .orderedSame { return asc ? cmp == .orderedAscending : cmp == .orderedDescending }
+                return lhs.upstreamDial < rhs.upstreamDial
+            case .upstream:
+                let lPort = lhs.upstreamPort ?? Int.max
+                let rPort = rhs.upstreamPort ?? Int.max
+                if lPort != rPort { return asc ? lPort < rPort : lPort > rPort }
+                let cmp = lhs.upstreamDial.localizedCaseInsensitiveCompare(rhs.upstreamDial)
+                if cmp != .orderedSame { return asc ? cmp == .orderedAscending : cmp == .orderedDescending }
+                return lhs.host < rhs.host
+            case .proto:
+                let lProto = lhs.routeProtocol.rawValue
+                let rProto = rhs.routeProtocol.rawValue
+                if lProto != rProto { return asc ? lProto < rProto : lProto > rProto }
+                return lhs.host < rhs.host
+            }
+        }
     }
 
     private func upstreamState(for route: CaddyRoute, activePorts: Set<Int>) -> (label: String, tint: Color) {
         guard let port = route.upstreamPort else { return ("Unparsed", LoftPalette.muted) }
         switch route.scope {
         case .remote:
-            return ("Remote Upstream", LoftPalette.sapphire)
+            return ("Remote", LoftPalette.sapphire)
         case .local:
             return activePorts.contains(port)
-                ? ("Local Listening", LoftPalette.success)
+                ? ("Listening", LoftPalette.success)
                 : ("No Listener", LoftPalette.caution)
         }
     }

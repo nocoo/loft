@@ -2,10 +2,42 @@ import AppKit
 import LoftCore
 import SwiftUI
 
+private enum ServiceListSort: String, CaseIterable {
+    case priority
+    case name
+    case mode
+    case memory
+
+    var title: String {
+        switch self {
+        case .priority: "Priority"
+        case .name: "Name"
+        case .mode: "Mode"
+        case .memory: "Memory"
+        }
+    }
+
+    var defaultAscending: Bool {
+        switch self {
+        case .priority, .name, .mode: true
+        case .memory: false
+        }
+    }
+}
+
 struct ServicesPageView: View {
     @Bindable var viewModel: LoftViewModel
     @Binding var selectedServiceID: String?
     @Binding var showAddSheet: Bool
+
+    @State private var listSort: ServiceListSort = .priority
+    @State private var sortAscending = true
+
+    private var sortedServices: [ServiceDefinition] {
+        viewModel.services.sorted { lhs, rhs in
+            compareServices(lhs, rhs)
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -30,7 +62,7 @@ struct ServicesPageView: View {
 
             HStack(spacing: 14) {
                 serviceListPane
-                    .frame(width: 256)
+                    .frame(width: 296)
                 detailPane
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -45,6 +77,10 @@ struct ServicesPageView: View {
 
     private var serviceListPane: some View {
         VStack(alignment: .leading, spacing: 0) {
+            if !viewModel.services.isEmpty {
+                serviceSortHeader
+                Divider()
+            }
             if viewModel.services.isEmpty {
                 VStack(spacing: 10) {
                     Image(systemName: "square.stack.3d.up")
@@ -61,7 +97,7 @@ struct ServicesPageView: View {
             } else {
                 ScrollView {
                     LazyVStack(spacing: 4) {
-                        ForEach(viewModel.services) { svc in
+                        ForEach(sortedServices) { svc in
                             serviceListRow(svc)
                         }
                     }
@@ -74,21 +110,56 @@ struct ServicesPageView: View {
         .loftSurface()
     }
 
+    private var serviceSortHeader: some View {
+        HStack(spacing: 6) {
+            Text("Sort")
+                .font(LoftPalette.micro)
+                .foregroundStyle(LoftPalette.detail)
+            LoftSelectMenu(
+                title: "Sort Services",
+                options: ServiceListSort.allCases.map { ($0, $0.title) },
+                selection: Binding(
+                    get: { listSort },
+                    set: { next in
+                        listSort = next
+                        sortAscending = next.defaultAscending
+                    }
+                ),
+                width: 112
+            )
+            Spacer(minLength: 4)
+            Button {
+                sortAscending.toggle()
+            } label: {
+                Image(systemName: sortAscending ? "arrow.up" : "arrow.down")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(LoftPalette.detail)
+                    .frame(width: 24, height: 24)
+                    .background(LoftPalette.inset.opacity(0.75), in: RoundedRectangle(cornerRadius: 7))
+            }
+            .buttonStyle(PressFeedback())
+            .help(sortAscending ? "Ascending order" : "Descending order")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+    }
+
     private func serviceListRow(_ svc: ServiceDefinition) -> some View {
         let selected = selectedServiceID == svc.id
         let matched = matchedGroup(for: svc.id)
         let status = ServiceStatusStyle.resolve(state: matched?.serviceState, hasSnapshot: viewModel.snapshot != nil)
-        let iconDesc: LogoDescriptor = matched?.logo ?? .runtimeBadge(.generic)
+        let iconDesc = resolvedIcon(for: svc, matched: matched)
         return Button {
             selectedServiceID = svc.id
         } label: {
             HStack(spacing: 9) {
-                GroupIconView(descriptor: iconDesc, size: 26)
+                GroupIconView(descriptor: iconDesc, size: 28)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(svc.name)
                         .font(.system(size: 13, weight: selected ? .semibold : .medium))
                         .lineLimit(1)
-                    Text(svc.id)
+                        .layoutPriority(1)
+                    Text(serviceRowSubtitle(svc: svc, matched: matched))
                         .font(.system(size: 10.5, design: .monospaced))
                         .foregroundStyle(LoftPalette.muted)
                         .lineLimit(1)
@@ -120,6 +191,17 @@ struct ServicesPageView: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
+    private func serviceRowSubtitle(svc: ServiceDefinition, matched: ServiceGroup?) -> String {
+        var parts = [svc.id]
+        if let port = matched?.listeningSockets.first?.port ?? svc.expectedPorts.first {
+            parts.append(":\(port)")
+        }
+        if let mem = matched?.totalFootprintBytes, mem > 0 {
+            parts.append(CLIJSON.formatBytes(mem))
+        }
+        return parts.joined(separator: " · ")
+    }
+
     @ViewBuilder
     private var detailPane: some View {
         if let id = selectedServiceID, let svc = viewModel.services.first(where: { $0.id == id }) {
@@ -146,240 +228,66 @@ struct ServicesPageView: View {
         if let current = selectedServiceID, viewModel.services.contains(where: { $0.id == current }) {
             return
         }
-        selectedServiceID = viewModel.services.first?.id
+        selectedServiceID = sortedServices.first?.id
     }
 
     private func matchedGroup(for serviceID: String) -> ServiceGroup? {
         viewModel.snapshot?.groups.first { $0.serviceDefinition?.id == serviceID }
     }
-}
 
-private struct ServiceDetailInspector: View {
-    @Bindable var viewModel: LoftViewModel
-    let service: ServiceDefinition
-    let matchedGroup: ServiceGroup?
-
-    @State private var showRemoveConfirm = false
-    @State private var pendingTransition: ModeTransitionKind?
-    @State private var copiedCommand = false
-
-    var body: some View {
-        let status = ServiceStatusStyle.resolve(
-            state: matchedGroup?.serviceState,
-            hasSnapshot: viewModel.snapshot != nil
+    private func resolvedIcon(for svc: ServiceDefinition, matched: ServiceGroup?) -> LogoDescriptor {
+        if let matched {
+            return matched.logo
+        }
+        return LogoEnricher.resolve(
+            customLogoPath: svc.logoPath,
+            projectRoot: svc.cwd,
+            appBundlePath: nil,
+            commandLine: svc.command.joined(separator: " ")
         )
-        VStack(alignment: .leading, spacing: 12) {
-            detailHeader(status: status)
-            metadataCard
-            ServiceLogConsoleView(service: service)
-        }
-        .confirmationDialog(
-            "Remove \(service.name)?",
-            isPresented: $showRemoveConfirm,
-            titleVisibility: .visible
-        ) {
-            Button("Stop & Remove", role: .destructive) {
-                Task { await viewModel.removeService(id: service.id, unload: true, deletePlist: false) }
-            }
-            if service.mode == .launchd, service.launchd.ownedByLoft, service.launchd.plistPath != nil {
-                Button("Stop, Remove & Delete Plist", role: .destructive) {
-                    Task { await viewModel.removeService(id: service.id, unload: true, deletePlist: true) }
-                }
-            }
-            Button("Remove Registration Only", role: .destructive) {
-                Task { await viewModel.removeService(id: service.id, unload: false, deletePlist: false) }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Stop & Remove halts active processes before removing '\(service.id)'.")
-        }
-        .sheet(item: $pendingTransition) { kind in
-            ModeTransitionSheetView(
-                kind: kind,
-                service: service,
-                isExternalRunning: matchedGroup?.serviceState == .runningExternal,
-                viewModel: viewModel
-            )
-        }
-        .onChange(of: service.id) { _, _ in copiedCommand = false }
     }
 
-    private func detailHeader(status: ServiceStatusStyle) -> some View {
-        HStack(spacing: 12) {
-            GroupIconView(descriptor: matchedGroup?.logo ?? .runtimeBadge(.generic), size: 38)
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 7) {
-                    Text(service.name)
-                        .font(.system(size: 18, weight: .bold))
-                        .lineLimit(1)
-                    StatusPill(
-                        text: service.mode == .launchd ? "LaunchAgent" : "Mode A",
-                        tint: service.mode == .launchd ? LoftPalette.sapphire : LoftPalette.accent
-                    )
-                    StatusPill(text: status.label, tint: status.tint)
-                }
-                Text("id:\(service.id)")
-                    .font(LoftPalette.mono)
-                    .foregroundStyle(LoftPalette.detail)
-            }
-            Spacer(minLength: 8)
-            actionButtons(status: status)
+    private func compareServices(_ lhs: ServiceDefinition, _ rhs: ServiceDefinition) -> Bool {
+        let cmp = rawServiceComparison(lhs, rhs)
+        if cmp == .orderedSame {
+            return lhs.id < rhs.id
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 13)
-        .loftSurface()
+        return sortAscending ? (cmp == .orderedAscending) : (cmp == .orderedDescending)
     }
 
-    private func actionButtons(status: ServiceStatusStyle) -> some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 7) {
-                primaryLifecycleButton(status: status)
-                secondaryRestartButton(status: status)
-                modeTransitionButton
-                Button {
-                    showRemoveConfirm = true
-                } label: {
-                    Image(systemName: "trash")
-                }
-                .buttonStyle(LoftButtonStyle(role: .destructive, compact: true, horizontalPadding: 10))
-                .help("Remove Service")
-            }
-            HStack(spacing: 7) {
-                primaryLifecycleButton(status: status)
-                overflowActionsMenu(status: status)
-            }
+    private func rawServiceComparison(_ lhs: ServiceDefinition, _ rhs: ServiceDefinition) -> ComparisonResult {
+        let lg = matchedGroup(for: lhs.id)
+        let rg = matchedGroup(for: rhs.id)
+        switch listSort {
+        case .priority:
+            let lr = priorityRank(for: lg?.serviceState)
+            let rr = priorityRank(for: rg?.serviceState)
+            if lr != rr { return lr < rr ? .orderedAscending : .orderedDescending }
+            let lm = lg?.totalFootprintBytes ?? 0
+            let rm = rg?.totalFootprintBytes ?? 0
+            if lm != rm { return lm > rm ? .orderedAscending : .orderedDescending }
+            return lhs.name.localizedCaseInsensitiveCompare(rhs.name)
+        case .name:
+            return lhs.name.localizedCaseInsensitiveCompare(rhs.name)
+        case .mode:
+            let lr = lhs.mode == .launchd ? 0 : 1
+            let rr = rhs.mode == .launchd ? 0 : 1
+            if lr != rr { return lr < rr ? .orderedAscending : .orderedDescending }
+            return lhs.name.localizedCaseInsensitiveCompare(rhs.name)
+        case .memory:
+            let lm = lg?.totalFootprintBytes ?? 0
+            let rm = rg?.totalFootprintBytes ?? 0
+            if lm != rm { return lm < rm ? .orderedAscending : .orderedDescending }
+            return lhs.name.localizedCaseInsensitiveCompare(rhs.name)
         }
     }
 
-    @ViewBuilder
-    private func primaryLifecycleButton(status: ServiceStatusStyle) -> some View {
-        if status.canStop, let group = matchedGroup {
-            Button("Stop") { Task { await viewModel.stopGroup(group) } }
-                .buttonStyle(LoftButtonStyle(role: .destructive, compact: true))
-        } else if status.needsAttention {
-            Button("Refresh") { Task { await viewModel.refreshNow(forceLaunchd: true, forceCaddy: true) } }
-                .buttonStyle(LoftButtonStyle(role: .caution, compact: true))
-        } else {
-            Button("Start") { Task { await viewModel.startService(id: service.id) } }
-                .buttonStyle(LoftButtonStyle(role: .primary, compact: true))
-                .disabled(!status.canStart)
+    private func priorityRank(for state: ServiceRuntimeState?) -> Int {
+        switch state {
+        case .portConflict, .ambiguous: 0
+        case .runningManaged: 1
+        case .runningExternal: 2
+        case .stopped, nil: 3
         }
-    }
-
-    @ViewBuilder
-    private func secondaryRestartButton(status: ServiceStatusStyle) -> some View {
-        if status.canTakeover {
-            Button("Takeover") { Task { await viewModel.restartService(id: service.id, takeover: true) } }
-                .buttonStyle(LoftButtonStyle(role: .caution, compact: true))
-        } else if status.canRestart {
-            Button("Restart") { Task { await viewModel.restartService(id: service.id) } }
-                .buttonStyle(LoftButtonStyle(role: .secondary, compact: true))
-        }
-    }
-
-    private var modeTransitionButton: some View {
-        let isLoft = service.mode == .loft
-        return Button(isLoft ? "Promote…" : "Demote…") {
-            pendingTransition = isLoft ? .promote : .demote
-        }
-        .buttonStyle(LoftButtonStyle(role: .secondary, compact: true))
-        .help(isLoft ? "Promote to LaunchAgent (Mode B)" : "Demote to Loft Managed (Mode A)")
-    }
-
-    private func overflowActionsMenu(status: ServiceStatusStyle) -> some View {
-        Menu {
-            if status.canTakeover {
-                Button("Takeover & Restart") {
-                    Task { await viewModel.restartService(id: service.id, takeover: true) }
-                }
-            } else if status.canRestart {
-                Button("Restart") { Task { await viewModel.restartService(id: service.id) } }
-            }
-            if service.mode == .loft {
-                Button("Promote to LaunchAgent…") { pendingTransition = .promote }
-            } else {
-                Button("Demote to Mode A…") { pendingTransition = .demote }
-            }
-            Divider()
-            Button("Remove Service…", role: .destructive) { showRemoveConfirm = true }
-        } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 12, weight: .semibold))
-                .frame(width: 30, height: 30)
-                .background(LoftPalette.inset.opacity(0.8), in: Circle())
-                .contentShape(Circle())
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-    }
-
-    private var metadataCard: some View {
-        let formattedCmd = CommandTokenizer.format(service.command)
-        return VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 10) {
-                Text("Directory")
-                    .font(LoftPalette.micro)
-                    .foregroundStyle(LoftPalette.detail)
-                    .frame(width: 66, alignment: .leading)
-                Text(service.cwd)
-                    .font(LoftPalette.mono)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Spacer()
-                Button("Reveal") {
-                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: service.cwd)])
-                }
-                .buttonStyle(LoftButtonStyle(role: .secondary, compact: true, horizontalPadding: 10))
-            }
-            Divider()
-            HStack(spacing: 10) {
-                Text("Command")
-                    .font(LoftPalette.micro)
-                    .foregroundStyle(LoftPalette.detail)
-                    .frame(width: 66, alignment: .leading)
-                Text(formattedCmd)
-                    .font(LoftPalette.mono)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Spacer()
-                Button(copiedCommand ? "Copied" : "Copy") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(formattedCmd, forType: .string)
-                    copiedCommand = true
-                }
-                .buttonStyle(LoftButtonStyle(role: .secondary, compact: true, horizontalPadding: 10))
-            }
-            if !service.expectedPorts.isEmpty || service.autoStartWithLoft || !service.launchd.label.isEmpty {
-                Divider()
-                HStack(spacing: 8) {
-                    Text("Specs")
-                        .font(LoftPalette.micro)
-                        .foregroundStyle(LoftPalette.detail)
-                        .frame(width: 66, alignment: .leading)
-                    ForEach(service.expectedPorts.prefix(4), id: \.self) { port in
-                        Text(":\(port)")
-                            .font(.system(size: 11, weight: .medium, design: .monospaced))
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(LoftPalette.inset.opacity(0.8), in: Capsule())
-                    }
-                    if service.autoStartWithLoft {
-                        StatusPill(text: "Auto-start", tint: LoftPalette.success)
-                    }
-                    if service.mode == .launchd, !service.launchd.label.isEmpty {
-                        Text(service.launchd.label)
-                            .font(LoftPalette.mono)
-                            .foregroundStyle(LoftPalette.detail)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-                    Spacer()
-                }
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .loftSurface()
     }
 }

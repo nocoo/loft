@@ -31,8 +31,10 @@ enum LoftPalette {
     static let rowRadius: CGFloat = 10
     static let controlHeight: CGFloat = 36
     static let compactControlHeight: CGFloat = 30
-    static let memColWidth: CGFloat = 68
-    static let cpuColWidth: CGFloat = 54
+    static let portColWidth: CGFloat = 104
+    static let memColWidth: CGFloat = 78
+    static let cpuColWidth: CGFloat = 62
+    static let uptimeColWidth: CGFloat = 70
 
     private static func color(
         _ light: UInt32,

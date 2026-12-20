@@ -135,6 +135,10 @@ struct MainWindowRootView: View {
             toastBar(message: actionErr, symbol: "exclamationmark.triangle.fill", tint: LoftPalette.danger) {
                 viewModel.dismissActionError()
             }
+        } else if let actionNotice = viewModel.actionNotice {
+            toastBar(message: actionNotice, symbol: "checkmark.circle.fill", tint: LoftPalette.success) {
+                viewModel.dismissActionNotice()
+            }
         } else if let scanErr = viewModel.scanError, viewModel.telemetryReadiness == .stale {
             let timeText = viewModel.lastSuccessfulScanAt.map {
                 DateFormatter.localizedString(from: $0, dateStyle: .none, timeStyle: .medium)
@@ -224,7 +228,7 @@ private struct WorkspaceSidebar: View {
         .padding(.horizontal, 14)
         .padding(.top, 56)
         .padding(.bottom, 18)
-        .frame(width: 214)
+        .frame(width: 224)
         .frame(maxHeight: .infinity)
         .background {
             if reduceTransparency {
@@ -332,7 +336,7 @@ private struct WorkspaceSidebar: View {
     private func badgeText(for tab: WorkspaceTab) -> String? {
         switch tab {
         case .ports:
-            return viewModel.snapshot.map { "\($0.groups.count)" }
+            return viewModel.snapshot == nil ? nil : "\(viewModel.visibleGroupCount)"
         case .services:
             return "\(viewModel.managedTotalCount)"
         case .caddy:

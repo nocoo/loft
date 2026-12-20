@@ -5,10 +5,12 @@ import SwiftUI
 struct ProcessGroupRowView: View {
     let group: ServiceGroup
     let viewModel: LoftViewModel
+    var showExtendedColumns = false
     let onOpenLogs: (ServiceDefinition) -> Void
     let onSaveGroup: (ServiceGroup) -> Void
 
     @State private var hovered = false
+    @State private var isRegistering = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var isExpanded: Bool {
@@ -44,37 +46,75 @@ struct ProcessGroupRowView: View {
     }
 
     private var primaryRow: some View {
-        HStack(spacing: 9) {
+        HStack(alignment: .center, spacing: 10) {
             GroupIconView(descriptor: group.logo, size: 28)
-            VStack(alignment: .leading, spacing: 2.5) {
+            VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(group.title)
                         .font(.system(size: 13, weight: .semibold))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .help(group.title)
-                    originOrModeBadge
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .layoutPriority(1)
+                    serviceModeBadge
                 }
-                routeAndPortStrip
+                subtitleStrip
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+
             quickActions
+
+            if showExtendedColumns {
+                portsColumn
+                    .frame(width: LoftPalette.portColWidth, alignment: .trailing)
+            }
             Text(CLIJSON.formatBytes(group.totalFootprintBytes))
                 .font(.system(size: 12, weight: .medium).monospacedDigit())
                 .foregroundStyle(memoryColor)
                 .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .frame(width: LoftPalette.memColWidth, alignment: .trailing)
             Text(cpuFormatted)
                 .font(.system(size: 12, weight: .medium).monospacedDigit())
                 .foregroundStyle(cpuColor)
                 .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .frame(width: LoftPalette.cpuColWidth, alignment: .trailing)
+            if showExtendedColumns {
+                Text(viewModel.formattedUptime(for: group))
+                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                    .foregroundStyle(LoftPalette.detail)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .frame(width: LoftPalette.uptimeColWidth, alignment: .trailing)
+            }
         }
     }
 
     private var quickActions: some View {
         let isStopping = viewModel.stoppingTargets.contains(group.projectKey)
         return HStack(spacing: 4) {
+            if group.serviceDefinition == nil && group.section == .dev && !group.trees.isEmpty {
+                Button {
+                    guard !isRegistering else { return }
+                    isRegistering = true
+                    Task {
+                        _ = await viewModel.quickRegisterGroup(group)
+                        isRegistering = false
+                    }
+                } label: {
+                    Image(systemName: isRegistering ? "hourglass" : "bookmark.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(LoftPalette.accent)
+                        .frame(width: 26, height: 26)
+                        .background(LoftPalette.accent.opacity(0.12), in: Circle())
+                        .overlay { Circle().strokeBorder(LoftPalette.accent.opacity(0.28), lineWidth: 0.6) }
+                        .contentShape(Circle())
+                }
+                .buttonStyle(PressFeedback())
+                .disabled(isRegistering)
+                .help("1-Click Register as Managed Service (auto hexly.ai icon)")
+                .accessibilityLabel("Quick Register \(group.title)")
+            }
             if let spec = primaryQuickAction(isStopping: isStopping) {
                 Button(action: spec.action) {
                     Image(systemName: spec.symbol)
@@ -136,7 +176,10 @@ struct ProcessGroupRowView: View {
             if let svc = group.serviceDefinition {
                 serviceMenuItems(svc: svc, status: status, isStopping: isStopping)
             } else if group.section == .dev {
-                Button("Save as Loft Service…") { onSaveGroup(group) }
+                Button("1-Click Register Service") {
+                    Task { _ = await viewModel.quickRegisterGroup(group) }
+                }
+                Button("Register with Options…") { onSaveGroup(group) }
                 Button("Stop Process Tree") { Task { await viewModel.stopGroup(group) } }
                     .disabled(isStopping)
             }
@@ -206,7 +249,7 @@ struct ProcessGroupRowView: View {
 
 private extension ProcessGroupRowView {
     @ViewBuilder
-    var originOrModeBadge: some View {
+    var serviceModeBadge: some View {
         if let svc = group.serviceDefinition {
             let isLaunchd = svc.mode == .launchd
             let base = isLaunchd ? "Launchd" : "Loft"
@@ -217,62 +260,65 @@ private extension ProcessGroupRowView {
             let tint = status.needsAttention ? status.tint
                 : (group.serviceState == .stopped ? LoftPalette.muted : baseTint)
             StatusPill(text: "\(base)\(suffix)", tint: tint)
-        } else if let origin = group.trees.first?.origin, origin.kind != .unknown {
-            Text(origin.label)
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(LoftPalette.detail)
-                .lineLimit(1)
-                .padding(.horizontal, 6.5)
-                .padding(.vertical, 2)
-                .background(LoftPalette.inset.opacity(0.76), in: Capsule())
         }
     }
 
-    var routeAndPortStrip: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 5) {
-                routeLabel(compact: false)
-                portPills(limit: 3)
+    var subtitleStrip: some View {
+        HStack(spacing: 6) {
+            if group.serviceDefinition == nil,
+               let origin = group.trees.first?.origin,
+               origin.kind != .unknown {
+                Text(origin.label)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(LoftPalette.detail)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(LoftPalette.inset.opacity(0.76), in: Capsule())
             }
-            HStack(spacing: 5) {
-                routeLabel(compact: true)
-                portPills(limit: 1)
+            if let route = group.caddyRoutes.first {
+                routeLink(route)
             }
-            Text(fallbackSummary)
-                .font(LoftPalette.micro)
+            if !showExtendedColumns {
+                inlinePorts(limit: group.caddyRoutes.isEmpty ? 3 : 2)
+            } else if group.caddyRoutes.isEmpty {
+                let count = group.trees.flatMap(\.allNodes).count
+                Text("\(count) proc\(count == 1 ? "" : "s")")
+                    .font(LoftPalette.micro)
+                    .foregroundStyle(LoftPalette.muted)
+            }
+        }
+    }
+
+    @ViewBuilder
+    func routeLink(_ route: CaddyRoute) -> some View {
+        let extra = group.caddyRoutes.count > 1 ? " +\(group.caddyRoutes.count - 1)" : ""
+        if let urlStr = route.clickableURL, let url = URL(string: urlStr) {
+            Link(destination: url) {
+                Text("\(route.host)\(extra)")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(LoftPalette.accent)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .help(urlStr)
+        } else {
+            Text("\(route.host)\(extra)")
+                .font(.system(size: 11))
                 .foregroundStyle(LoftPalette.muted)
                 .lineLimit(1)
         }
     }
 
     @ViewBuilder
-    func routeLabel(compact: Bool) -> some View {
-        if let route = group.caddyRoutes.first {
-            let extra = group.caddyRoutes.count > 1 ? " +\(group.caddyRoutes.count - 1)" : ""
-            if let urlStr = route.clickableURL, let url = URL(string: urlStr) {
-                Link(destination: url) {
-                    Text("\(route.host)\(compact ? "" : extra)")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(LoftPalette.accent)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-            } else {
-                Text("\(route.host)\(extra)")
-                    .font(.system(size: 11))
-                    .foregroundStyle(LoftPalette.muted)
-                    .lineLimit(1)
-            }
-        }
-    }
-
-    @ViewBuilder
-    func portPills(limit: Int) -> some View {
+    func inlinePorts(limit: Int) -> some View {
         ForEach(group.listeningSockets.prefix(limit), id: \.port) { sock in
             Text(sock.isLoopbackOnly ? ":\(sock.port)" : "*:\(sock.port)")
                 .font(.system(size: 10.5, weight: .medium, design: .monospaced))
                 .foregroundStyle(LoftPalette.detail)
                 .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 1.5)
                 .background(LoftPalette.inset.opacity(0.75), in: Capsule())
@@ -281,18 +327,27 @@ private extension ProcessGroupRowView {
             Text("+\(group.listeningSockets.count - limit)")
                 .font(.system(size: 10.5, weight: .medium).monospacedDigit())
                 .foregroundStyle(LoftPalette.muted)
+                .fixedSize(horizontal: true, vertical: false)
         }
     }
 
-    var fallbackSummary: String {
-        var parts: [String] = []
-        if !group.caddyRoutes.isEmpty {
-            parts.append("\(group.caddyRoutes.count) route\(group.caddyRoutes.count == 1 ? "" : "s")")
+    @ViewBuilder
+    var portsColumn: some View {
+        if group.listeningSockets.isEmpty {
+            Text("—")
+                .font(LoftPalette.micro)
+                .foregroundStyle(LoftPalette.muted)
+        } else {
+            let first = group.listeningSockets[0]
+            let firstLabel = first.isLoopbackOnly ? ":\(first.port)" : "*:\(first.port)"
+            let extra = group.listeningSockets.count > 1 ? " +\(group.listeningSockets.count - 1)" : ""
+            Text("\(firstLabel)\(extra)")
+                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                .foregroundStyle(LoftPalette.detail)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .help(group.listeningSockets.map { ":\($0.port)" }.joined(separator: ", "))
         }
-        if !group.listeningSockets.isEmpty {
-            parts.append("\(group.listeningSockets.count) port\(group.listeningSockets.count == 1 ? "" : "s")")
-        }
-        return parts.isEmpty ? "\(group.trees.flatMap(\.allNodes).count) procs" : parts.joined(separator: " · ")
     }
 
     var cpuFormatted: String {
@@ -335,14 +390,17 @@ private struct ProcessTreeNodesView: View {
                         Text(node.name)
                             .font(LoftPalette.mono)
                             .foregroundStyle(.primary)
-                            .lineLimit(1)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
                         Text("#\(node.pid)")
                             .font(.system(size: 10.5, design: .monospaced))
                             .foregroundStyle(LoftPalette.muted)
-                        Spacer()
+                            .fixedSize(horizontal: true, vertical: false)
+                        Spacer(minLength: 4)
                         Text(CLIJSON.formatBytes(node.footprintBytes))
                             .font(LoftPalette.micro.monospacedDigit())
                             .foregroundStyle(LoftPalette.detail)
+                            .fixedSize(horizontal: true, vertical: false)
                         if group.section == .dev && node.isLeaf && node.pid != tree.root.pid && node.role == .normal {
                             Button {
                                 Task { await viewModel.stopGroup(group, singlePid: node.pid) }
@@ -383,7 +441,7 @@ private struct ForceKillCountdownView: View {
                 Text(expired ? "Force token expired" : "Graceful timeout · Force Kill (\(remaining)s)")
                     .font(LoftPalette.micro.monospacedDigit())
                     .foregroundStyle(LoftPalette.danger)
-                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 Button("Dismiss") { viewModel.dismissForceToken(forGroupKey: group.projectKey) }
                     .buttonStyle(LoftButtonStyle(role: .secondary, compact: true, horizontalPadding: 10))

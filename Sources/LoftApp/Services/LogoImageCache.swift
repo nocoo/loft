@@ -30,8 +30,8 @@ final class LogoImageCache {
 
     private func cacheKey(for descriptor: LogoDescriptor) -> String {
         switch descriptor {
-        case let .customFile(path, mtime): return "custom:\(path):\(Int(mtime))"
-        case let .projectAsset(path, mtime): return "asset:\(path):\(Int(mtime))"
+        case let .customFile(path, mtime): return "custom:\(path):\(Int64(mtime * 1000))"
+        case let .projectAsset(path, mtime): return "asset:\(path):\(Int64(mtime * 1000))"
         case let .appBundle(path): return "app:\(path)"
         case let .runtimeBadge(kind): return "badge:\(kind.rawValue)"
         }

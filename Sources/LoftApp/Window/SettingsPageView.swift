@@ -55,8 +55,44 @@ struct SettingsPageView: View {
                         get: { viewModel.config.ui.menuBarFormat },
                         set: { val in mutateConfig { $0.ui.menuBarFormat = val } }
                     ),
-                    width: 190
+                    width: 210
                 )
+            }
+            Divider()
+            PreferenceRow(
+                "Default Sort Order",
+                detail: "Default ranking across menu bar and Ports & Trees tables.",
+                symbol: "arrow.up.arrow.down"
+            ) {
+                LoftSelectMenu(
+                    title: "Default Sort Order",
+                    options: [
+                        (.importance, "Priority (Important First)"),
+                        (.memoryDesc, "Memory Usage"),
+                        (.cpuDesc, "CPU Usage"),
+                        (.portAsc, "Port Number"),
+                        (.nameAsc, "Name (A–Z)"),
+                        (.uptimeDesc, "Uptime")
+                    ],
+                    selection: Binding(
+                        get: { viewModel.config.ui.defaultSort },
+                        set: { val in mutateConfig { $0.ui.defaultSort = val } }
+                    ),
+                    width: 210
+                )
+            }
+            Divider()
+            PreferenceRow(
+                "Show macOS System Processes",
+                detail: "Include Apple LaunchAgents, system daemons, and /System binaries (hidden by default).",
+                symbol: "apple.logo"
+            ) {
+                Toggle("Show macOS System Processes", isOn: Binding(
+                    get: { viewModel.config.scan.includeSystemPorts },
+                    set: { val in mutateConfig { $0.scan.includeSystemPorts = val } }
+                ))
+                .toggleStyle(LoftToggleStyle())
+                .labelsHidden()
             }
             Divider()
             PreferenceRow(
@@ -75,7 +111,7 @@ struct SettingsPageView: View {
                         get: { viewModel.config.termination.onQuitManagedPolicy },
                         set: { val in mutateConfig { $0.termination.onQuitManagedPolicy = val } }
                     ),
-                    width: 210
+                    width: 230
                 )
             }
             Divider()
@@ -127,8 +163,8 @@ struct SettingsPageView: View {
                             .foregroundStyle(LoftPalette.accent)
                         Text(root)
                             .font(LoftPalette.mono)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
                         Spacer()
                         Button("Remove") {
                             mutateConfig { $0.ownership.projectRoots.removeAll { $0 == root } }

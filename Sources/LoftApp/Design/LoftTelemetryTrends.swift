@@ -120,12 +120,13 @@ private struct TelemetryCurveMetric: View {
                         .font(LoftPalette.micro.monospacedDigit())
                         .foregroundStyle(LoftPalette.detail)
                         .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
             }
             HStack(alignment: .center, spacing: 10) {
                 HStack(alignment: .firstTextBaseline, spacing: 3) {
                     Text(shownValue)
-                        .font(.system(size: compact ? 21 : 27, weight: .semibold, design: .rounded).monospacedDigit())
+                        .font(.system(size: compact ? 20 : 26, weight: .semibold, design: .rounded).monospacedDigit())
                         .contentTransition(.numericText())
                         .animation(reduceMotion ? nil : .smooth(duration: 0.18), value: valueText)
                     if !shownUnit.isEmpty {
@@ -135,15 +136,15 @@ private struct TelemetryCurveMetric: View {
                     }
                 }
                 .lineLimit(1)
-                .minimumScaleFactor(0.72)
-                .frame(width: compact ? 76 : 104, alignment: .leading)
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(minWidth: compact ? 68 : 90, alignment: .leading)
                 curveCanvas
             }
             Text(hoveredIndex.map { "Sample \($0 + 1) / \(samples.count)" } ?? caption)
                 .font(LoftPalette.micro.monospacedDigit())
                 .foregroundStyle(LoftPalette.detail)
-                .lineLimit(1)
-                .truncationMode(.middle)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
                 .help(caption)
         }
         .frame(maxWidth: .infinity, alignment: .leading)

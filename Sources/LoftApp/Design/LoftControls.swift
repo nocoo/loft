@@ -155,8 +155,9 @@ struct LoftSegmentedPicker<Value: Hashable>: View {
             }
             .font(.system(size: 12, weight: selected ? .semibold : .medium))
             .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
             .foregroundStyle(selected ? LoftPalette.accent : LoftPalette.detail)
-            .padding(.horizontal, 9)
+            .padding(.horizontal, 8)
             .frame(maxWidth: .infinity, minHeight: minHeight)
             .background {
                 if selected {
@@ -354,5 +355,36 @@ struct LoftFieldModifier: ViewModifier {
 extension View {
     func loftField(height: CGFloat = LoftPalette.controlHeight, focused: Bool = false) -> some View {
         modifier(LoftFieldModifier(height: height, isFocused: focused))
+    }
+}
+
+struct SortableColumnHeader: View {
+    let title: String
+    let active: Bool
+    let ascending: Bool
+    var alignment: Alignment = .leading
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 3) {
+                if alignment == .trailing { Spacer(minLength: 0) }
+                Text(title)
+                    .font(LoftPalette.micro)
+                    .fontWeight(active ? .semibold : .medium)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                if active {
+                    Image(systemName: ascending ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 8.5, weight: .bold))
+                }
+                if alignment == .leading { Spacer(minLength: 0) }
+            }
+            .foregroundStyle(active ? LoftPalette.accent : LoftPalette.detail)
+            .padding(.vertical, 2)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Sort by \(title)")
     }
 }

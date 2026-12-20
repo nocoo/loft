@@ -48,11 +48,23 @@ struct AboutPageView: View {
                     .font(.system(size: 14))
                     .foregroundStyle(LoftPalette.detail)
                     .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 8) {
-                    badge("Swift 6 · SwiftPM", symbol: "swift")
-                    badge("Zero 3rd-Party Deps", symbol: "shippingbox")
-                    badge("arm64 Native", symbol: "cpu")
-                    badge("macOS 14+", symbol: "macbook")
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        badge("Swift 6 · SwiftPM", symbol: "swift")
+                        badge("Zero 3rd-Party Deps", symbol: "shippingbox")
+                        badge("arm64 Native", symbol: "cpu")
+                        badge("macOS 14+", symbol: "macbook")
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            badge("Swift 6 · SwiftPM", symbol: "swift")
+                            badge("Zero 3rd-Party Deps", symbol: "shippingbox")
+                        }
+                        HStack(spacing: 8) {
+                            badge("arm64 Native", symbol: "cpu")
+                            badge("macOS 14+", symbol: "macbook")
+                        }
+                    }
                 }
                 .padding(.top, 4)
             }
@@ -67,6 +79,7 @@ struct AboutPageView: View {
         Label(text, systemImage: symbol)
             .font(LoftPalette.micro)
             .foregroundStyle(LoftPalette.accent)
+            .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, 10)
             .frame(height: 27)
             .background(LoftPalette.accent.opacity(0.11), in: Capsule())
@@ -141,10 +154,10 @@ struct AboutPageView: View {
             Divider()
             PreferenceRow(
                 "Local Privacy Boundary",
-                detail: "Read-only localhost Caddy inspection; zero external telemetry or cloud calls.",
+                detail: "Read-only localhost Caddy inspection; optional hexly.ai icon fetch on register.",
                 symbol: "lock.shield"
             ) {
-                Text("100% Local")
+                Text("Local-First")
                     .font(LoftPalette.label)
                     .foregroundStyle(LoftPalette.detail)
             }

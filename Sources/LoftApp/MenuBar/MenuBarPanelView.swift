@@ -10,7 +10,7 @@ enum MenuPanelAction {
 }
 
 struct MenuBarPanelView: View {
-    static let width: CGFloat = 418
+    static let width: CGFloat = 520
 
     @Bindable var viewModel: LoftViewModel
     let perform: (MenuPanelAction) -> Void
@@ -29,7 +29,7 @@ struct MenuBarPanelView: View {
             TelemetryTrendsView(viewModel: viewModel, compact: true)
                 .padding(.horizontal, 6)
             statusBanners
-            controlsSection(counts: display.counts)
+            controlsSection(display: display)
             groupListSection(items: display.groups)
             Divider()
             footerBar
@@ -66,7 +66,7 @@ struct MenuBarPanelView: View {
             Text(readinessSummary)
                 .font(LoftPalette.caption.monospacedDigit())
                 .foregroundStyle(LoftPalette.detail)
-                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
             Spacer()
             ToolbarAction(title: "Register Service (⌘N)", symbol: "plus") {
                 perform(.openAddService)
@@ -110,7 +110,7 @@ struct MenuBarPanelView: View {
                     Text(heroSubtitle)
                         .font(LoftPalette.caption.monospacedDigit())
                         .foregroundStyle(.white.opacity(0.82))
-                        .lineLimit(1)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 4)
                 Image(systemName: "chevron.right")
@@ -138,6 +138,10 @@ struct MenuBarPanelView: View {
             inlineBanner(text: err, symbol: "xmark.octagon.fill", tint: LoftPalette.danger) {
                 viewModel.dismissActionError()
             }
+        } else if let notice = viewModel.actionNotice {
+            inlineBanner(text: notice, symbol: "checkmark.circle.fill", tint: LoftPalette.success) {
+                viewModel.dismissActionNotice()
+            }
         } else if let preview = viewModel.cleanPreviewResult, preview.totalCandidates > 0 {
             cleanConfirmRow(candidates: preview.totalCandidates)
         } else if let notice = viewModel.cleanStatusNotice {
@@ -150,8 +154,12 @@ struct MenuBarPanelView: View {
         }
     }
 
-    private func controlsSection(counts: [PopoverFilter: Int]) -> some View {
-        VStack(spacing: 7) {
+    private func controlsSection(display: PopoverDisplayData) -> some View {
+        let sortBinding = Binding(
+            get: { viewModel.sortOrder },
+            set: { viewModel.applySortOption($0) }
+        )
+        return VStack(spacing: 7) {
             HStack(spacing: 7) {
                 LoftSearchField(
                     placeholder: "Filter project, port, domain, PID…",
@@ -162,45 +170,86 @@ struct MenuBarPanelView: View {
                 LoftSelectMenu(
                     title: "Sort Order",
                     options: [
-                        (.memoryDesc, "Mem ↓"),
-                        (.cpuDesc, "CPU ↓"),
-                        (.portAsc, "Port ↑"),
+                        (.importance, "Priority"),
+                        (.memoryDesc, "Memory"),
+                        (.cpuDesc, "CPU"),
+                        (.portAsc, "Port"),
                         (.nameAsc, "Name"),
-                        (.uptimeDesc, "Age ↓")
+                        (.uptimeDesc, "Uptime")
                     ],
-                    selection: $viewModel.sortOrder,
-                    width: 84,
+                    selection: sortBinding,
+                    width: 112,
                     compact: true
                 )
+                if display.hiddenSystemCount > 0 || viewModel.showSystemProcesses {
+                    systemFilterButton(hiddenCount: display.hiddenSystemCount)
+                }
             }
             LoftSegmentedPicker(
                 options: PopoverFilter.allCases.map { filter in
                     LoftSegmentOption(
                         value: filter,
-                        title: filter == .services ? "Svc" : filter.label,
-                        count: counts[filter] ?? 0
+                        title: filter.label,
+                        count: display.counts[filter] ?? 0
                     )
                 },
                 selection: $viewModel.selectedPopoverFilter,
-                minHeight: 26
+                minHeight: 27
             )
         }
     }
 
+    private func systemFilterButton(hiddenCount: Int) -> some View {
+        let active = viewModel.showSystemProcesses
+        let title = active ? "System On" : "System (\(hiddenCount))"
+        return Button {
+            viewModel.showSystemProcesses.toggle()
+        } label: {
+            Text(title)
+                .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                .foregroundStyle(active ? LoftPalette.accent : LoftPalette.detail)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.horizontal, 10)
+                .frame(height: 30)
+                .background(
+                    (active ? LoftPalette.accent.opacity(0.14) : LoftPalette.inset.opacity(0.78)),
+                    in: .rect(cornerRadius: 10, style: .continuous)
+                )
+                .overlay {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(active ? LoftPalette.accent.opacity(0.38) : LoftPalette.edge, lineWidth: 0.7)
+                }
+                .contentShape(.rect(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(PressFeedback())
+        .help(active ? "Hide macOS system daemons" : "Show hidden macOS system daemons")
+    }
+
     private func groupListSection(items: [ServiceGroup]) -> some View {
         VStack(spacing: 0) {
-            HStack(spacing: 9) {
-                Text("Process / Service")
-                    .font(LoftPalette.micro)
-                    .foregroundStyle(LoftPalette.detail)
+            HStack(spacing: 10) {
+                SortableColumnHeader(
+                    title: viewModel.sortOrder == .nameAsc ? "Name" : "Priority / Process",
+                    active: viewModel.sortOrder == .importance || viewModel.sortOrder == .nameAsc,
+                    ascending: viewModel.sortAscending,
+                    alignment: .leading
+                ) { viewModel.toggleSort(by: .importance) }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Text("MEM")
-                    .font(LoftPalette.micro)
-                    .foregroundStyle(LoftPalette.muted)
+
+                SortableColumnHeader(
+                    title: "MEM",
+                    active: viewModel.sortOrder == .memoryDesc,
+                    ascending: viewModel.sortAscending,
+                    alignment: .trailing
+                ) { viewModel.toggleSort(by: .memoryDesc) }
                     .frame(width: LoftPalette.memColWidth, alignment: .trailing)
-                Text("CPU")
-                    .font(LoftPalette.micro)
-                    .foregroundStyle(LoftPalette.muted)
+
+                SortableColumnHeader(
+                    title: "CPU",
+                    active: viewModel.sortOrder == .cpuDesc,
+                    ascending: viewModel.sortAscending,
+                    alignment: .trailing
+                ) { viewModel.toggleSort(by: .cpuDesc) }
                     .frame(width: LoftPalette.cpuColWidth, alignment: .trailing)
             }
             .padding(.horizontal, 10)
@@ -259,7 +308,7 @@ struct MenuBarPanelView: View {
                 .padding(.vertical, 3)
             }
             .scrollBounceBehavior(.basedOnSize)
-            .frame(minHeight: 190, maxHeight: 268)
+            .frame(minHeight: 200, maxHeight: 290)
         }
     }
 }
@@ -267,7 +316,7 @@ struct MenuBarPanelView: View {
 private extension MenuBarPanelView {
     var footerBar: some View {
         let caddy = caddyStatusSummary
-        return HStack(spacing: 10) {
+        return HStack(spacing: 12) {
             Button {
                 perform(.openWorkspace(.caddy))
             } label: {
@@ -364,7 +413,7 @@ private extension MenuBarPanelView {
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(tint)
                 Text("\(viewModel.allAlerts.count) alert(s) · \(alert.message)")
                     .font(LoftPalette.caption)
-                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
                     .multilineTextAlignment(.leading)
                 Spacer()
                 Image(systemName: "chevron.right")
@@ -388,7 +437,7 @@ private extension MenuBarPanelView {
             Image(systemName: symbol).foregroundStyle(tint)
             Text(text)
                 .font(LoftPalette.caption)
-                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
             Spacer()
             if let onDismiss {
                 Button(action: onDismiss) {

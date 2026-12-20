@@ -14,10 +14,10 @@ struct PortsPageView: View {
     var body: some View {
         let display = viewModel.popoverDisplayData()
         VStack(alignment: .leading, spacing: 14) {
-            headerSection
+            headerSection(hiddenSystem: display.hiddenSystemCount)
             telemetryStrip
             cleanBannerIfNeeded
-            filterControls(counts: display.counts)
+            filterControls(display: display)
             processTable(items: display.groups)
         }
         .background(
@@ -29,8 +29,8 @@ struct PortsPageView: View {
         )
     }
 
-    private var headerSection: some View {
-        PageHeader("Ports & Activity", subtitle: coverageSubtitle) {
+    private func headerSection(hiddenSystem: Int) -> some View {
+        PageHeader("Ports & Activity", subtitle: coverageSubtitle(hiddenSystem: hiddenSystem)) {
             Button {
                 Task { await viewModel.previewCleanIdleAgents() }
             } label: {
@@ -57,7 +57,7 @@ struct PortsPageView: View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 14) {
                 healthSummaryCard
-                    .frame(width: 270)
+                    .frame(width: 286)
                 TelemetryTrendsView(viewModel: viewModel, compact: false)
                     .padding(.horizontal, 20)
                     .padding(.vertical, 15)
@@ -99,6 +99,7 @@ struct PortsPageView: View {
                 Button(action: onOpenCaddy) {
                     Label(caddyText, systemImage: "network")
                         .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                        .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 10)
                         .frame(height: 26)
                         .background(.white.opacity(0.16), in: Capsule())
@@ -108,6 +109,7 @@ struct PortsPageView: View {
 
                 Text(alertsCount == 0 ? "0 alerts" : "\(alertsCount) alert\(alertsCount == 1 ? "" : "s")")
                     .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                    .fixedSize(horizontal: true, vertical: false)
                     .padding(.horizontal, 10)
                     .frame(height: 26)
                     .background(
@@ -166,11 +168,12 @@ struct PortsPageView: View {
 
     private var sortOptions: [(value: SortOption, title: String)] {
         [
-            (.memoryDesc, "Memory ↓"),
-            (.cpuDesc, "CPU ↓"),
-            (.portAsc, "Port ↑"),
+            (.importance, "Priority"),
+            (.memoryDesc, "Memory"),
+            (.cpuDesc, "CPU"),
+            (.portAsc, "Port"),
             (.nameAsc, "Name A–Z"),
-            (.uptimeDesc, "Uptime ↓")
+            (.uptimeDesc, "Uptime")
         ]
     }
 
@@ -180,9 +183,13 @@ struct PortsPageView: View {
         }
     }
 
-    private func filterControls(counts: [PopoverFilter: Int]) -> some View {
-        let segments = filterOptions(counts: counts)
-        return ViewThatFits(in: .horizontal) {
+    private func filterControls(display: PopoverDisplayData) -> some View {
+        let segments = filterOptions(counts: display.counts)
+        let sortBinding = Binding(
+            get: { viewModel.sortOrder },
+            set: { viewModel.applySortOption($0) }
+        )
+        return VStack(spacing: 8) {
             HStack(spacing: 10) {
                 LoftSearchField(
                     placeholder: "Filter project, port, domain, PID… (⌘F)",
@@ -190,55 +197,49 @@ struct PortsPageView: View {
                     height: 34,
                     isFocused: $searchFocused
                 )
-                .frame(minWidth: 220, maxWidth: 320)
-                LoftSegmentedPicker(options: segments, selection: $viewModel.selectedPopoverFilter, minHeight: 27)
                 LoftSelectMenu(
                     title: "Sort Order",
                     options: sortOptions,
-                    selection: $viewModel.sortOrder,
-                    width: 122,
+                    selection: sortBinding,
+                    width: 132,
                     compact: true
                 )
-            }
-            VStack(spacing: 8) {
-                HStack(spacing: 8) {
-                    LoftSearchField(
-                        placeholder: "Filter project, port, domain, PID…",
-                        text: $viewModel.searchText,
-                        height: 32,
-                        isFocused: $searchFocused
-                    )
-                    LoftSelectMenu(
-                        title: "Sort Order",
-                        options: sortOptions,
-                        selection: $viewModel.sortOrder,
-                        width: 122,
-                        compact: true
-                    )
+                if display.hiddenSystemCount > 0 || viewModel.showSystemProcesses {
+                    systemToggleButton(hiddenCount: display.hiddenSystemCount)
                 }
-                LoftSegmentedPicker(options: segments, selection: $viewModel.selectedPopoverFilter, minHeight: 27)
             }
+            LoftSegmentedPicker(options: segments, selection: $viewModel.selectedPopoverFilter, minHeight: 28)
         }
+    }
+
+    private func systemToggleButton(hiddenCount: Int) -> some View {
+        let active = viewModel.showSystemProcesses
+        let title = active ? "Hide System" : "Show System (\(hiddenCount))"
+        return Button {
+            viewModel.showSystemProcesses.toggle()
+        } label: {
+            Label(title, systemImage: active ? "eye.slash" : "eye")
+                .font(.system(size: 12, weight: .medium).monospacedDigit())
+                .foregroundStyle(active ? LoftPalette.accent : LoftPalette.detail)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.horizontal, 12)
+                .frame(height: 30)
+                .background(
+                    active ? LoftPalette.accent.opacity(0.14) : LoftPalette.inset.opacity(0.8),
+                    in: .rect(cornerRadius: 10, style: .continuous)
+                )
+                .overlay {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(active ? LoftPalette.accent.opacity(0.38) : LoftPalette.edge, lineWidth: 0.7)
+                }
+                .contentShape(.rect(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(PressFeedback())
     }
 
     private func processTable(items: [ServiceGroup]) -> some View {
         VStack(spacing: 0) {
-            HStack(spacing: 9) {
-                Text("Process / Service")
-                    .font(LoftPalette.micro)
-                    .foregroundStyle(LoftPalette.detail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Text("MEM")
-                    .font(LoftPalette.micro)
-                    .foregroundStyle(LoftPalette.muted)
-                    .frame(width: LoftPalette.memColWidth, alignment: .trailing)
-                Text("CPU")
-                    .font(LoftPalette.micro)
-                    .foregroundStyle(LoftPalette.muted)
-                    .frame(width: LoftPalette.cpuColWidth, alignment: .trailing)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
+            processTableHeader
             Divider()
             tableRows(items: items)
         }
@@ -246,9 +247,57 @@ struct PortsPageView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .loftSurface()
     }
+}
+
+private extension PortsPageView {
+    var processTableHeader: some View {
+        HStack(spacing: 10) {
+            SortableColumnHeader(
+                title: viewModel.sortOrder == .nameAsc ? "Name" : "Priority / Process",
+                active: viewModel.sortOrder == .importance || viewModel.sortOrder == .nameAsc,
+                ascending: viewModel.sortAscending,
+                alignment: .leading
+            ) { viewModel.toggleSort(by: .importance) }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            SortableColumnHeader(
+                title: "PORTS",
+                active: viewModel.sortOrder == .portAsc,
+                ascending: viewModel.sortAscending,
+                alignment: .trailing
+            ) { viewModel.toggleSort(by: .portAsc) }
+                .frame(width: LoftPalette.portColWidth, alignment: .trailing)
+
+            SortableColumnHeader(
+                title: "MEM",
+                active: viewModel.sortOrder == .memoryDesc,
+                ascending: viewModel.sortAscending,
+                alignment: .trailing
+            ) { viewModel.toggleSort(by: .memoryDesc) }
+                .frame(width: LoftPalette.memColWidth, alignment: .trailing)
+
+            SortableColumnHeader(
+                title: "CPU",
+                active: viewModel.sortOrder == .cpuDesc,
+                ascending: viewModel.sortAscending,
+                alignment: .trailing
+            ) { viewModel.toggleSort(by: .cpuDesc) }
+                .frame(width: LoftPalette.cpuColWidth, alignment: .trailing)
+
+            SortableColumnHeader(
+                title: "UPTIME",
+                active: viewModel.sortOrder == .uptimeDesc,
+                ascending: viewModel.sortAscending,
+                alignment: .trailing
+            ) { viewModel.toggleSort(by: .uptimeDesc) }
+                .frame(width: LoftPalette.uptimeColWidth, alignment: .trailing)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+    }
 
     @ViewBuilder
-    private func tableRows(items: [ServiceGroup]) -> some View {
+    func tableRows(items: [ServiceGroup]) -> some View {
         if viewModel.telemetryReadiness == .loading {
             VStack(spacing: 8) {
                 ProgressView().controlSize(.small)
@@ -273,6 +322,7 @@ struct PortsPageView: View {
                         ProcessGroupRowView(
                             group: group,
                             viewModel: viewModel,
+                            showExtendedColumns: true,
                             onOpenLogs: onOpenServiceLogs,
                             onSaveGroup: onSaveGroup
                         )
@@ -285,7 +335,7 @@ struct PortsPageView: View {
         }
     }
 
-    private var failedScanPlaceholder: some View {
+    var failedScanPlaceholder: some View {
         VStack(spacing: 10) {
             Image(systemName: "exclamationmark.triangle")
                 .font(.system(size: 24))
@@ -300,7 +350,7 @@ struct PortsPageView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private var coverageSubtitle: String {
+    func coverageSubtitle(hiddenSystem: Int) -> String {
         switch viewModel.telemetryReadiness {
         case .loading:
             return "Awaiting initial telemetry snapshot…"
@@ -309,15 +359,18 @@ struct PortsPageView: View {
         case .stale, .ready:
             let ports = viewModel.totalListeningPortCount
             let managed = "\(viewModel.managedRunningCount)/\(viewModel.managedTotalCount)"
-            if let cov = viewModel.snapshot?.coverage, cov.inaccessiblePIDCount > 0 {
-                let restricted = cov.inaccessiblePIDCount
-                return "\(ports) listening ports · \(managed) managed · \(restricted) system PIDs restricted"
+            var parts = ["\(ports) listening ports", "\(managed) managed active"]
+            if hiddenSystem > 0 && !viewModel.showSystemProcesses {
+                parts.append("\(hiddenSystem) system hidden")
             }
-            return "\(ports) listening ports · \(managed) managed active"
+            if let cov = viewModel.snapshot?.coverage, cov.inaccessiblePIDCount > 0 {
+                parts.append("\(cov.inaccessiblePIDCount) restricted")
+            }
+            return parts.joined(separator: " · ")
         }
     }
 
-    private var healthDot: Color {
+    var healthDot: Color {
         guard let score = viewModel.healthScore, viewModel.telemetryReadiness != .failed else {
             return viewModel.telemetryReadiness == .failed ? .pink : .cyan
         }

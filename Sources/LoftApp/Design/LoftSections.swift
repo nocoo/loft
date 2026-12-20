@@ -22,7 +22,7 @@ struct PageHeader<Actions: View>: View {
                     Text(subtitle)
                         .font(LoftPalette.caption.monospacedDigit())
                         .foregroundStyle(LoftPalette.detail)
-                        .lineLimit(1)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             Spacer(minLength: 8)
@@ -117,6 +117,7 @@ struct StatusPill: View {
                 .font(.system(size: 10.5, weight: .semibold))
                 .monospacedDigit()
                 .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
         }
         .foregroundStyle(tint)
         .padding(.horizontal, 8)
@@ -125,6 +126,7 @@ struct StatusPill: View {
         .overlay {
             Capsule().strokeBorder(tint.opacity(0.24), lineWidth: 0.6)
         }
+        .fixedSize(horizontal: true, vertical: false)
     }
 }
 
