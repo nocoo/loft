@@ -184,6 +184,13 @@ if shouldLaunch {
         if exists, renamex_np(staged, target, UInt32(RENAME_SWAP)) == 0 {
             try? FileManager.default.removeItem(atPath: swappedMarker)
             fputs("Launch failed; rolled back previous Loft.app.\n", stderr)
+        } else if exists {
+            fputs(
+                "Launch failed and automatic rollback failed; previous Loft.app preserved at \(staged)\n",
+                stderr
+            )
+        } else {
+            fputs("Launch failed after initial install at \(target)\n", stderr)
         }
         exit(1)
     }

@@ -281,7 +281,18 @@ final class LoftViewModelTests: XCTestCase {
         await vm.cleanIdleAgents(dryRun: true)
         await vm.startService(id: "app1")
         await vm.restartService(id: "app1", takeover: true)
-        await vm.promoteService(id: "app1", noStart: true)
+        if case let .success(xml) = await vm.previewPromotePlist(id: "app1") {
+            XCTAssertTrue(xml.contains("<plist"))
+        } else {
+            XCTFail("Expected plist dry-run preview")
+        }
+        if case .success = await vm.previewPromotePlist(id: "missing-app") {
+            XCTFail("Expected missing service preview failure")
+        }
+        await vm.promoteService(id: "app1", takeover: false, noStart: true)
+        XCTAssertNotNil(vm.actionError)
+        await vm.promoteService(id: "app1", takeover: true, noStart: true)
+        XCTAssertNil(vm.actionError)
         await vm.demoteService(id: "app1", deletePlist: true)
         XCTAssertNotNil(vm.services.first)
     }

@@ -15,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var saveWindowHasEdits = false
     private var socketServer: ControlSocketServer?
     private var pollingTask: Task<Void, Never>?
+    private var appVisibilityObservers: [NSObjectProtocol] = []
 
     override init() {
         let resolvedPaths = (try? ConfigPaths.resolve())
@@ -49,6 +50,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             NotificationService.shared.deliver(alert: alert)
         }
         setupMenuBar()
+        observeAppVisibility()
         startControlSocket()
         startAutoStartServices()
         startPollingLoop()
@@ -90,18 +92,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         pollingTask?.cancel()
+        pollingTask = nil
+        for observer in appVisibilityObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        appVisibilityObservers.removeAll()
         menuBarController?.dismiss()
         socketServer?.stop()
+    }
+
+    private func observeAppVisibility() {
+        let center = NotificationCenter.default
+        let names: [Notification.Name] = [
+            NSApplication.didHideNotification,
+            NSApplication.didUnhideNotification
+        ]
+        appVisibilityObservers = names.map { name in
+            center.addObserver(forName: name, object: NSApp, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.syncPollingVisibility()
+                }
+            }
+        }
+    }
+
+    private func syncPollingVisibility(forceLaunchdOnForeground: Bool = false) {
+        let wasForeground = viewModel.isPopoverVisible || viewModel.isMainWindowVisible
+        let appHidden = NSApp.isHidden
+        viewModel.isPopoverVisible = !appHidden && (menuBarController?.isVisible == true)
+        viewModel.isMainWindowVisible = !appHidden && (mainWindowController?.isEffectivelyVisible == true)
+        let isForeground = viewModel.isPopoverVisible || viewModel.isMainWindowVisible
+        if pollingTask != nil && wasForeground != isForeground {
+            startPollingLoop(forceInitialLaunchd: isForeground && forceLaunchdOnForeground)
+        } else if isForeground && forceLaunchdOnForeground {
+            Task { await viewModel.refreshNow(forceLaunchd: true) }
+        }
     }
 
     private func setupMenuBar() {
         menuBarController = MenuBarPanelController(
             onVisibilityChanged: { [weak self] visible in
                 guard let self else { return }
-                self.viewModel.isPopoverVisible = visible
-                if visible {
-                    Task { await self.viewModel.refreshNow(forceLaunchd: true) }
-                } else {
+                self.syncPollingVisibility(forceLaunchdOnForeground: visible)
+                if !visible {
                     self.releaseIdleResourcesIfNeeded()
                 }
             },
@@ -173,16 +206,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 guard let self else { return }
                 Task { await self.viewModel.refreshNow(forceLaunchd: true) }
             },
+            onVisibilityChanged: { [weak self] in
+                self?.syncPollingVisibility()
+            },
             onClose: { [weak self] in
                 guard let self else { return }
-                self.viewModel.isMainWindowVisible = false
                 self.mainWindowController = nil
+                self.syncPollingVisibility()
                 self.restoreAccessoryModeIfNoWindows()
                 self.releaseIdleResourcesIfNeeded()
             }
         )
         mainWindowController = controller
-        viewModel.isMainWindowVisible = true
         controller.show()
     }
 
@@ -261,8 +296,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         alert.addButton(withTitle: "Keep Editing")
         return alert.runModal() == .alertFirstButtonReturn
     }
+}
 
-    private func startControlSocket() {
+private extension AppDelegate {
+    func startControlSocket() {
         let server = ControlSocketServer(paths: paths) { [weak self] request in
             guard let self else {
                 return ControlResponse(requestId: request.requestId, ok: false, status: .failed)
@@ -273,7 +310,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         Task { try? await server.start() }
     }
 
-    private func handleSocketRPC(_ request: ControlRequest) async -> ControlResponse {
+    func handleSocketRPC(_ request: ControlRequest) async -> ControlResponse {
         if request.method == "config.reload" {
             await MainActor.run { viewModel.reloadConfiguration() }
             return ControlResponse(requestId: request.requestId, ok: true, status: .completed)
@@ -305,7 +342,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         )
     }
 
-    private func startAutoStartServices() {
+    func startAutoStartServices() {
         Task {
             for svc in viewModel.services where svc.mode == .loft && svc.autoStartWithLoft {
                 await viewModel.startService(id: svc.id)
@@ -313,10 +350,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    private func startPollingLoop() {
+    func startPollingLoop(forceInitialLaunchd: Bool = false) {
+        pollingTask?.cancel()
         pollingTask = Task { [weak self] in
+            var firstPass = true
             while let self, !Task.isCancelled {
-                await self.viewModel.refreshNow()
+                let forceLaunchd = firstPass && forceInitialLaunchd
+                firstPass = false
+                await self.viewModel.refreshNow(forceLaunchd: forceLaunchd)
+                guard !Task.isCancelled else { break }
                 self.syncStatusBarAppearance()
                 let delaySec = max(1, self.viewModel.activePollingIntervalSec)
                 try? await Task.sleep(nanoseconds: UInt64(delaySec) * 1_000_000_000)

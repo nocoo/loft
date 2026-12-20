@@ -231,6 +231,39 @@ final class ViewModelCoverageCompletionTests: XCTestCase {
     }
 
     @MainActor
+    func testFeaturedAlertPrioritizationAndFocusRouting() {
+        let harness = makeHarness()
+        let vm = harness.vm
+        _ = vm.applySnapshot(makeTieBreakerSnapshot())
+        if let featured = vm.featuredAlert {
+            XCTAssertEqual(featured.severity, .warning)
+            XCTAssertTrue(vm.focusAlert(featured))
+            XCTAssertEqual(vm.searchText, "Same")
+            XCTAssertTrue(vm.expandedGroupKeys.contains("a"))
+        } else {
+            XCTFail("Expected featured alert")
+        }
+        let caddyAlert = AlertItem(
+            type: .caddyUnreachable,
+            severity: .warning,
+            status: .active,
+            targetKey: "caddy",
+            title: "Caddy",
+            message: "Down"
+        )
+        XCTAssertFalse(vm.focusAlert(caddyAlert))
+        let orphanAlert = AlertItem(
+            type: .highMemory,
+            severity: .critical,
+            status: .active,
+            targetKey: "unknown-key",
+            title: "Mem",
+            message: "High"
+        )
+        XCTAssertFalse(vm.focusAlert(orphanAlert))
+    }
+
+    @MainActor
     func testCreateSaveRemoveAndLaunchdStop() async {
         let harness = makeHarness()
         let vm = harness.vm

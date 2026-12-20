@@ -91,7 +91,10 @@ final class MenuBarPanelController: NSObject {
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: clicks.union(.keyDown)) { [weak self] event in
             guard let self else { return event }
             if event.type == .keyDown {
-                if event.keyCode == 53 {
+                if event.keyCode == 53,
+                   let panel = self.panel,
+                   panel.isKeyWindow,
+                   event.window === panel {
                     self.dismiss()
                     return nil
                 }

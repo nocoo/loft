@@ -144,14 +144,9 @@ struct MenuBarPanelView: View {
             inlineBanner(text: notice, symbol: "checkmark.circle.fill", tint: LoftPalette.success) {
                 viewModel.dismissCleanPreview()
             }
-        } else if let alert = viewModel.allAlerts.first {
-            let tint = viewModel.hasCriticalAlert ? LoftPalette.danger : LoftPalette.caution
-            inlineBanner(
-                text: "\(viewModel.allAlerts.count) alert(s) · \(alert.message)",
-                symbol: "exclamationmark.triangle.fill",
-                tint: tint,
-                onDismiss: nil
-            )
+        } else if let alert = viewModel.featuredAlert {
+            let tint = alert.severity == .critical ? LoftPalette.danger : LoftPalette.caution
+            alertBannerButton(alert: alert, tint: tint)
         }
     }
 
@@ -355,6 +350,37 @@ private extension MenuBarPanelView {
             RoundedRectangle(cornerRadius: 11, style: .continuous)
                 .strokeBorder(LoftPalette.caution.opacity(0.28), lineWidth: 0.7)
         }
+    }
+
+    func alertBannerButton(alert: AlertItem, tint: Color) -> some View {
+        Button {
+            if alert.type == .caddyUnreachable {
+                perform(.openWorkspace(.caddy))
+            } else if !viewModel.focusAlert(alert) {
+                perform(.openWorkspace(.ports))
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(tint)
+                Text("\(viewModel.allAlerts.count) alert(s) · \(alert.message)")
+                    .font(LoftPalette.caption)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(LoftPalette.detail)
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 7)
+            .background(tint.opacity(0.13), in: .rect(cornerRadius: 11, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .strokeBorder(tint.opacity(0.26), lineWidth: 0.7)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressFeedback())
     }
 
     func inlineBanner(text: String, symbol: String, tint: Color, onDismiss: (() -> Void)?) -> some View {

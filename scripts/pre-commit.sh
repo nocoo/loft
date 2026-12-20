@@ -51,7 +51,6 @@ fi
 snapshot="$(mktemp -d /tmp/loft-idx-XXXXXX)"
 git checkout-index --all --prefix="$snapshot/"
 repo="$(git rev-parse --show-toplevel)"
-script_dir="$(cd "$(dirname "$0")" && pwd)"
 
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX
 unset GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
@@ -62,8 +61,9 @@ export CLANG_MODULE_CACHE_PATH="$module_cache"
 
 cd "$snapshot"
 
-if command -v actionlint >/dev/null 2>&1 && [ -d ".github/workflows" ]; then
+if [ -d ".github/workflows" ]; then
     echo "[S3] actionlint"
+    command -v actionlint >/dev/null 2>&1 || { echo "actionlint not installed" >&2; exit 1; }
     actionlint -shellcheck= -pyflakes= .github/workflows/*.yml
 fi
 
@@ -76,6 +76,6 @@ swift build --build-tests -Xswiftc -warnings-as-errors
 
 echo "[L1] unit tests + coverage (90/90/85)"
 swift test --enable-code-coverage --filter LoftCoreTests
-bash "$script_dir/check-coverage.sh" 90 90 85
+bash scripts/check-coverage.sh 90 90 85
 
 echo "Pre-commit passed: S1 S2 S3 G1 L1"

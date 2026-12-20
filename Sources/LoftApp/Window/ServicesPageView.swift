@@ -160,6 +160,7 @@ private struct ServiceDetailInspector: View {
     let matchedGroup: ServiceGroup?
 
     @State private var showRemoveConfirm = false
+    @State private var pendingTransition: ModeTransitionKind?
     @State private var copiedCommand = false
 
     var body: some View {
@@ -191,6 +192,14 @@ private struct ServiceDetailInspector: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Stop & Remove halts active processes before removing '\(service.id)'.")
+        }
+        .sheet(item: $pendingTransition) { kind in
+            ModeTransitionSheetView(
+                kind: kind,
+                service: service,
+                isExternalRunning: matchedGroup?.serviceState == .runningExternal,
+                viewModel: viewModel
+            )
         }
         .onChange(of: service.id) { _, _ in copiedCommand = false }
     }
@@ -270,14 +279,8 @@ private struct ServiceDetailInspector: View {
 
     private var modeTransitionButton: some View {
         let isLoft = service.mode == .loft
-        return Button(isLoft ? "Promote" : "Demote") {
-            Task {
-                if isLoft {
-                    await viewModel.promoteService(id: service.id)
-                } else {
-                    await viewModel.demoteService(id: service.id)
-                }
-            }
+        return Button(isLoft ? "Promote…" : "Demote…") {
+            pendingTransition = isLoft ? .promote : .demote
         }
         .buttonStyle(LoftButtonStyle(role: .secondary, compact: true))
         .help(isLoft ? "Promote to LaunchAgent (Mode B)" : "Demote to Loft Managed (Mode A)")
@@ -293,9 +296,9 @@ private struct ServiceDetailInspector: View {
                 Button("Restart") { Task { await viewModel.restartService(id: service.id) } }
             }
             if service.mode == .loft {
-                Button("Promote to LaunchAgent") { Task { await viewModel.promoteService(id: service.id) } }
+                Button("Promote to LaunchAgent…") { pendingTransition = .promote }
             } else {
-                Button("Demote to Mode A") { Task { await viewModel.demoteService(id: service.id) } }
+                Button("Demote to Mode A…") { pendingTransition = .demote }
             }
             Divider()
             Button("Remove Service…", role: .destructive) { showRemoveConfirm = true }

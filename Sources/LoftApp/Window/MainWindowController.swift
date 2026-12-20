@@ -5,14 +5,21 @@ import SwiftUI
 final class MainWindowController: NSObject, NSWindowDelegate {
     private let window: NSWindow
     private let onBecomeKey: () -> Void
+    private let onVisibilityChanged: () -> Void
     private let onClose: () -> Void
+
+    var isEffectivelyVisible: Bool {
+        window.isVisible && !window.isMiniaturized
+    }
 
     init(
         content: MainWindowRootView,
         onBecomeKey: @escaping () -> Void = {},
+        onVisibilityChanged: @escaping () -> Void = {},
         onClose: @escaping () -> Void
     ) {
         self.onBecomeKey = onBecomeKey
+        self.onVisibilityChanged = onVisibilityChanged
         self.onClose = onClose
         let host = NSHostingController(rootView: content)
         host.sizingOptions = []
@@ -42,12 +49,22 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     func show() {
         NSApp.setActivationPolicy(.regular)
         if NSApp.mainMenu == nil { NSApp.mainMenu = Self.workspaceMenu() }
+        if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate()
+        onVisibilityChanged()
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
         onBecomeKey()
+    }
+
+    func windowDidMiniaturize(_ notification: Notification) {
+        onVisibilityChanged()
+    }
+
+    func windowDidDeminiaturize(_ notification: Notification) {
+        onVisibilityChanged()
     }
 
     func windowWillClose(_ notification: Notification) {

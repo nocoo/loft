@@ -197,4 +197,26 @@ extension LoftViewModel {
         let remaining = Int(ceil(token.expiresAtEpochSec - nowEpoch))
         return remaining > 0 ? remaining : nil
     }
+
+    public var featuredAlert: AlertItem? {
+        let active = allAlerts.filter { $0.status == .active }
+        let pool = active.isEmpty ? allAlerts : active
+        return pool.first { $0.severity == .critical }
+            ?? pool.first { $0.severity == .warning }
+            ?? pool.first
+    }
+
+    @discardableResult
+    public func focusAlert(_ alert: AlertItem) -> Bool {
+        guard alert.type != .caddyUnreachable, let groups = snapshot?.groups else { return false }
+        let matched = groups.first { group in
+            if let gid = alert.groupID, group.id == gid { return true }
+            return group.projectKey == alert.targetKey
+        }
+        guard let matched else { return false }
+        selectedPopoverFilter = .all
+        searchText = matched.title
+        expandedGroupKeys.insert(matched.projectKey)
+        return true
+    }
 }
