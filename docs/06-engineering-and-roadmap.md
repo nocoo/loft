@@ -48,22 +48,33 @@ loft/
 │   │   │   └── ServiceStore.swift        # services.json 受锁原子读写、版本保护与损坏备份恢复
 │   │   └── Skill/
 │   │       └── EmbeddedSkill.swift       # 编译期嵌入 `loft --skill` 手册与 JSON Schema
-│   ├── LoftApp/                          # macOS 菜单栏与主窗口 App (target: LoftApp, MVVM)
+│   ├── LoftApp/                          # macOS 菜单栏与统一主工作台 App (target: LoftApp, MVVM)
 │   │   ├── AppDelegate.swift
 │   │   ├── LoftApp.swift
+│   │   ├── Design/
+│   │   │   ├── LoftPalette.swift         # Mineral Slate & Sea-Jade 调色板、WindowMaterial 与微动效修饰器
+│   │   │   ├── LoftControls.swift        # 自定义按钮、Toggle、带计数分段选择器、下拉菜单、步进器与搜索框
+│   │   │   ├── LoftSections.swift        # PageHeader、PreferenceGroup/Row、StatusPill、GroupIconView
+│   │   │   ├── LoftTelemetryTrends.swift # 交互式 Bezier 时序趋势图与 SignalFieldView 动态背景波形
+│   │   │   └── ProcessGroupRowView.swift # 共享进程/服务行、展开树唯一叶子单杀与强杀倒计时
+│   │   ├── MenuBar/
+│   │   │   ├── MenuBarPanelController.swift # 无边框 .nonactivatingPanel 与关闭即卸载宿主视图树
+│   │   │   └── MenuBarPanelView.swift    # 菜单栏毛玻璃实时看板视图
 │   │   ├── Services/
-│   │   │   ├── LogoImageCache.swift      # NSImage 缩略图生成与 LRU 缓存
+│   │   │   ├── LogoImageCache.swift      # 64×64 CGContext 降采样缩略图与 32 项 LRU 缓存
 │   │   │   └── LoginItemReconciler.swift # SMAppService.mainApp.status 对账
 │   │   ├── ViewModels/
 │   │   │   └── LoftViewModel.swift
-│   │   └── Views/
-│   │       ├── PopoverView.swift
-│   │       ├── ServiceGroupCard.swift
-│   │       ├── ProcessTreeRows.swift
-│   │       ├── SaveServiceSheet.swift
-│   │       ├── MainWindowView.swift
-│   │       ├── LogsInspectorView.swift
-│   │       └── SettingsView.swift
+│   │   └── Window/
+│   │       ├── MainWindowController.swift   # 统一透明标题栏窗口生命周期与激活策略切换
+│   │       ├── MainWindowRootView.swift     # 毛玻璃侧边栏（⌘1–⌘5）与底部悬浮通知条
+│   │       ├── PortsPageView.swift          # 全量端口台账与遥测趋势页
+│   │       ├── ServicesPageView.swift       # 双栏托管服务控制台
+│   │       ├── ServiceLogConsoleView.swift  # 实时文件追踪日志终端
+│   │       ├── ServiceFormSheets.swift      # 服务保存/新增与 Mode A ↔ B 预览确认弹窗
+│   │       ├── CaddyPageView.swift          # Caddy 只读路由与上游在线状态页
+│   │       ├── SettingsPageView.swift       # 四段式偏好设置页
+│   │       └── AboutPageView.swift          # 动态波形关于与诊断页
 │   └── LoftCLI/                          # 零依赖命令行入口 (target: loft)
 │       ├── main.swift
 │       ├── CommandRouter.swift
@@ -133,4 +144,4 @@ loft/
 | --- | --- | --- |
 | **Phase 1：底座与 CLI MVP** | `Package.swift`、`FileLock`、`LoftCore`（`DarwinProcessScanner`、`LaunchdInspector` 只读清单、`ScanCoordinator`、`ProcessTreeBuilder`、四大 `Enricher`、`AlertEvaluator`、`SafeTerminator`、`ConfigStore`、只读 `ServiceStore` 读入、`EmbeddedSkill`）与 `loft` CLI（`ls`/`inspect`/`alerts`/`stop`/`kill`/`clean`/`caddy`/`config`/`doctor`/`schema`/`--skill`） | 1. Phase 1 范围全部 L1 单测与 L2 CLI E2E 测试通过（退出码 `0–4` 与 `ForceCloseToken` 闭环验证）；<br>2. Release 构建下纯 Darwin 扫描 `< 15 ms`；异步增强下本机 `loft ls --json` 正常聚合并展示 Caddy URL。 |
 | **Phase 2：双模式服务托管与协同** | `ServiceStore` 写操作（`add/save/rm`）与事务日志、Mode A（`ManagedProcessRunner` + `starting` 占位 + `ShellPathResolver` + 文件日志直写）、Mode B（全局 `launchd` 锁 + `LaunchAgentManager` + `promote`/`demote` 恢复事务）、`ControlSocket`（`loft.sock` 协同与 `requestId` 幂等）、CLI 全量托管命令 | 1. 跑通完整 L2 Phase 2 测试（含退出码 `5` `PORT_CONFLICT`、`add --` 透传、`save` → `stop` → `start` → `logs` → `promote --dry-run`、并发双开与事务故障注入回滚）；<br>2. 验证 Socket 断连 `INDETERMINATE`、长输出 detach 与重启接管恢复。 |
-| **Phase 3：原生菜单栏 App 与发布打包** | `LoftApp`（`NSStatusItem` 胶囊、Popover 四区卡片、进程树展开与唯一叶子单杀、一键 Save Sheet、独立主窗口全量台账/日志终端/Caddy 只读路由表/设置面板、`SMAppService` 对账、防打扰通知）、`scripts/build.sh` & `package-release.sh` | 1. 大小写不敏感磁盘构建产物 `LoftApp` 与 `loft` 共存验证通过；<br>2. App 空闲常驻 `phys_footprint < 30 MB`、空闲 CPU `< 0.3%`；<br>3. 与 `loft` CLI 通过 `loft.sock` 双向状态实时同步，成功输出可运行 `Loft.app` 与 DMG。 |
+| **Phase 3：原生菜单栏 App 与发布打包** | `LoftApp`（`NSStatusItem` 胶囊、无边框毛玻璃面板四区卡片、进程树展开与唯一叶子单杀、一键 Save Sheet、统一无边框主工作台全量台账/日志终端/Caddy 只读路由表/设置/关于页、`SMAppService` 对账、防打扰通知）、`scripts/build.sh` & `package-release.sh` | 1. 大小写不敏感磁盘构建产物 `LoftApp` 与 `loft` 共存验证通过；<br>2. App 空闲常驻 `phys_footprint < 30 MB`、空闲 CPU `< 0.3%`，整包 `< 10 MB`；<br>3. 与 `loft` CLI 通过 `loft.sock` 双向状态实时同步，成功输出可运行 `Loft.app` 与 DMG/ZIP。 |

@@ -8,13 +8,13 @@
 
 UI 层（`Sources/LoftApp`）严格遵循单向数据流与 MVVM：
 
-- **App 入口与生命周期（AppKit）**：`AppDelegate` 管理 `NSStatusItem`（菜单栏按钮）、`NSPopover`（日常高频面板）、`MainWindowController`（按需懒加载的独立主窗口，关闭即销毁 SwiftUI 宿主视图树归还内存）以及菜单栏右键菜单。
+- **App 入口与生命周期（AppKit）**：`AppDelegate` 管理 `NSStatusItem`（菜单栏胶囊与矢量 `LoftStatusIcon`）、`MenuBarPanelController`（无边框 `.nonactivatingPanel` 毛玻璃日常面板，关闭即置空 `panel.contentViewController = nil` 卸载 SwiftUI 宿主视图树）、`MainWindowController`（按需懒加载的统一透明标题栏独立工作台窗口，关闭即置空 `window.contentViewController = nil`、清空 `LogoImageCache` 并切回 `.accessory` 策略）以及菜单栏右键菜单。
 - **状态协调者（`LoftViewModel`，`@Observable @MainActor`）**：
-  - 持有最新不可变 `ScanSnapshot`、四区聚合列表 `sections`、活跃告警 `alerts`、Caddy 只读健康状态 `caddyStatus`、搜索与排序状态；
-  - 维护采样调度器：只要 **Popover 打开 OR 独立主窗口可见**，均使用 `foregroundIntervalSec`（默认 `2s`）；两者均关闭后降频为 `backgroundIntervalSec`（默认 `8s`），严格 single-flight 并丢弃过期 generation；
-  - 在 UI 侧持有轻量 `LogoImageCache`（根据 `LoftCore` 返回的 `LogoDescriptor` 渲染并按最大边 `64px` / LRU 上限 `64` 张缓存 `NSImage`）；
+  - 持有最新不可变 `ScanSnapshot`、四区聚合列表 `sections`、活跃告警 `alerts`、60 样本时序趋势 `memoryHistoryMB`/`cpuHistoryPercent`、Caddy 只读健康状态 `caddyStatus`、搜索与排序状态；
+  - 维护采样调度器：只要 **菜单栏面板打开 OR 独立主窗口可见**，均使用 `foregroundIntervalSec`（默认 `2s`）；两者均关闭后降频为 `backgroundIntervalSec`（默认 `8s`），严格 single-flight 并丢弃过期 generation；
+  - 在 UI 侧持有轻量 `LogoImageCache`（根据 `LoftCore` 返回的 `LogoDescriptor` 以 `64×64` `CGContext` 降采样渲染并设 LRU 上限 `32` 张缓存 `NSImage`）；
   - 处理用户意图（`startService`、`stopGroup`、`redeemForceClose`、`killSingleLeaf`、`saveAsService`、`promoteService`、`cleanAgentIdle`）并管理局部加载态（`Stopping...`）与交互确认弹窗。
-- **View 层**：纯声明式 SwiftUI 组件，仅绑定 `LoftViewModel` 的状态并派发 Intent，不包含任何 `libproc`、`FileManager` 或 `Process` 调用。
+- **设计系统与 View 层（Mineral Slate & Sea-Jade Telemetry）**：纯声明式 SwiftUI 组件（`Design/LoftPalette`、`LoftControls`、`LoftSections`、`LoftTelemetryTrends`、`ProcessGroupRowView`），结合 `NSVisualEffectView` 原生毛玻璃（`.popover` / `.sidebar` / `.underWindowBackground`）与微动效反馈，仅绑定 `LoftViewModel` 的状态并派发 Intent，不包含任何 `libproc`、`FileManager` 或 `Process` 调用。
 
 ---
 
@@ -35,7 +35,7 @@ UI 层（`Sources/LoftApp`）严格遵循单向数据流与 MVVM：
 
 ---
 
-## 3. Popover 主视图（日常 90% 交互，宽 `420pt` × 最大高 `580pt`）
+## 3. 菜单栏毛玻璃面板（日常 90% 交互，宽 `420pt` × 高 `640pt`）
 
 ```text
 ┌──────────────────────────────────────────────────────────┐
@@ -88,14 +88,15 @@ UI 层（`Sources/LoftApp`）严格遵循单向数据流与 MVVM：
 
 ## 4. 独立主窗口（按需打开，不常驻）
 
-点击 Popover 右上角 `[⤢]` 打开（关闭窗口后释放视图树以保持低内存）：
+点击菜单栏面板右上角展开按钮打开（采用统一透明标题栏 + 红黄绿信号灯对齐毛玻璃侧边栏 + `⌘1–⌘5` 快捷键切换，关闭窗口后立即卸载宿主视图树以保持极低内存）：
 
 | 导航标签 | 核心内容 |
 | --- | --- |
-| **All Ports（全量端口台账）** | 高密度可排序表格：Port / Address / Protocol / Group / Project / Origin / Mode / Footprint / CPU / Uptime，并展示当前 `ScanCoverage`（若存在权限受限 PID 给出提示条，提供按需补充只读 `lsof` 开关） |
-| **Services（服务配置与日志）** | 左右分栏：左侧已注册服务列表 + 新增服务向导（选目录自动读取 `package.json` `scripts` 下拉快选）；右侧为 **运行控制 + 文件追踪实时日志终端（支持关键字过滤、清空显示、拷贝、打开日志文件）+ 配置编辑器 + Mode A ↔ Mode B 转换 plist 预览确认 Sheet** |
-| **Caddy（只读代理与路由表）** | 实时展示 Caddy Admin API 抓取的所有路由、`https`/`http`/`unverified` 协议状态、`local`/`remote` 上游类型与本机对应端口在线状态 |
-| **Settings（偏好设置）** | 分 Tab 管理完整配置：<br>• **General**：菜单栏格式、登录启动（同步展示 `SMAppService` 实际批准状态及“打开系统设置”快捷入口）、退出时 Mode A 策略、CLI `loft` 软链安装状态<br>• **Discovery**：`projectRoots` 目录增删、`ownLaunchdPrefixes`、`defaultLaunchdPrefix`、`launchers` 与 `codingAgents` 列表、`loginPathOverride`<br>• **Alerts & Sampling**：采样间隔、内存/CPU/Agent 闲置阈值、桌面通知与冷却时间开关<br>• **Caddy**：只读监控开关、Admin API URL、路由刷新间隔 |
+| **Ports（全量端口台账，`⌘1`）** | 交互式 Bezier 双曲线遥测趋势卡 + 高密度可排序表格：Port / Address / Protocol / Group / Project / Origin / Mode / Footprint / CPU / Uptime，并展示当前 `ScanCoverage`（若存在权限受限 PID 给出提示条，提供按需补充只读 `lsof` 开关） |
+| **Services（服务配置与日志，`⌘2`）** | 左右分栏：左侧已注册服务列表 + 新增服务向导（选目录自动读取 `package.json` `scripts` 下拉快选）；右侧为 **运行控制 + 文件追踪实时日志终端（支持关键字过滤、自动跟随、清空显示、拷贝、打开日志文件）+ 配置编辑器 + Mode A ↔ Mode B 转换 plist 预览确认 Sheet** |
+| **Caddy（只读代理与路由表，`⌘3`）** | 实时展示 Caddy Admin API 抓取的所有路由、`https`/`http`/`unverified` 协议状态、`local`/`remote` 上游类型与本机对应端口在线状态 |
+| **Settings（偏好设置，`⌘4`）** | 分段管理完整配置：<br>• **General**：菜单栏格式、登录启动（同步展示 `SMAppService` 实际批准状态及“打开系统设置”快捷入口）、退出时 Mode A 策略、CLI `loft` 软链安装状态<br>• **Discovery**：`projectRoots` 目录增删、`ownLaunchdPrefixes`、`defaultLaunchdPrefix`、`launchers` 与 `codingAgents` 列表、`loginPathOverride`<br>• **Alerts & Sampling**：采样间隔、内存/CPU/Agent 闲置阈值、桌面通知与冷却时间开关<br>• **Caddy**：只读监控开关、Admin API URL、路由刷新间隔 |
+| **About（关于与诊断，`⌘5`）** | `SignalFieldView` 动态波形背景、品牌矢量徽标、版本与构建架构元数据、配置/Socket/日志路径速览与核心特性摘要 |
 
 ---
 

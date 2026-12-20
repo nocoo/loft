@@ -25,7 +25,7 @@
 
 **Loft** 是一款**通用、极低开销的 macOS 原生端口监控、资源异常侦测与轻量服务启停器**，包含两个共享同一内核的双生形态：
 
-- **`Loft.app`**（可执行体名称 `LoftApp`）：macOS 14+ 原生菜单栏应用（`NSStatusItem` + Popover + 按需展开的独立主窗口）。
+- **`Loft.app`**（可执行体名称 `LoftApp`）：macOS 14+ 原生菜单栏应用（`NSStatusItem` + 无边框毛玻璃悬浮面板 + 按需展开的统一标题栏独立主窗口）。
 - **`loft`**（可执行体名称 `loft`）：零依赖原生命令行工具（支持人类表格输出、`--json` 机器协议与 `--skill` 内置 Agent 手册）。
 
 ### 2.2 核心设计原则（不可违背的边界）
@@ -69,8 +69,8 @@
 │  ┌───────────────────────────────┐  ┌────────────────────────────────┐  │
 │  │ Loft.app (`LoftApp` SwiftUI)  │  │ loft CLI (LoftCLI)             │  │
 │  │ • NSStatusItem 菜单栏胶囊     │  │ • ls / inspect / alerts        │  │
-│  │ • Popover 四区实时看板        │  │ • stop / kill / clean          │  │
-│  │ • 独立主窗口（日志/树/配置）  │  │ • start/save/promote/demote    │  │
+│  │ • 无边框毛玻璃面板实时看板    │  │ • stop / kill / clean          │  │
+│  │ • 统一无边框主工作台（⌘1–⌘5） │  │ • start/save/promote/demote    │  │
 │  │ • LoftViewModel (@Observable) │  │ • config / caddy / --skill     │  └───────────────────────────────┘  └───────────────┬────────────────┘  │
 └──────────────────┬──────────────────────────────────┼───────────────────┘
                    │          Unix Domain Socket      │ (App 在线时协同控制
@@ -122,7 +122,7 @@
 
 | 指标 | 目标预算 | 保障手段 |
 | --- | --- | --- |
-| **App 常驻物理内存（`phys_footprint`）** | **< 30 MB**（Popover 与主窗口均关闭空闲态） | 零重型运行时；Logo 缩略图在 UI 侧按最大边 `64px` 缓存且设 LRU 上限（最多 64 张）；日志内存缓冲受行数与字节双重封顶；关闭主窗口即释放视图树。 |
-| **后台空闲 CPU 占比** | **< 0.3%** | Popover 与主窗口均关闭时采用 `8s` 低频采样，不扫描非目标进程的参数与 CWD；禁止同时存在多个并发扫描任务（In-flight single-flight 互斥）。 |
+| **App 常驻物理内存（`phys_footprint`）** | **< 30 MB**（菜单栏面板与主窗口均关闭空闲态） | 零重型运行时；面板与主窗口关闭时均立即置空 `contentViewController = nil` 卸载 SwiftUI 视图树并清空缩略图缓存；Logo 缩略图在 UI 侧按 `64×64` `CGContext` 降采样缓存且设 LRU 上限（最多 32 张）；日志内存缓冲受行数与字节双重封顶。 |
+| **后台空闲 CPU 占比** | **< 0.3%** | 菜单栏面板与主窗口均关闭时采用 `8s` 低频采样，按需仅对目标进程集调用 `proc_pidpath` 并跳过非目标进程的参数与 CWD；禁止同时存在多个并发扫描任务（In-flight single-flight 互斥）。 |
 | **纯 Darwin 内核单次扫描耗时** | **< 15 ms**（Release 构建，典型 400–600 进程系统） | 仅涵盖 `DarwinProcessScanner` 4 步系统调用（不含 Caddy HTTP、不含 `launchctl` 外部命令）；Caddy（`500ms` 超时）与 `launchctl` 均在独立异步缓存中刷新，**绝不阻塞主扫描路径**。 |
 | **CLI 冷启动输出（本地缓存/纯内核态）** | **< 50 ms**（`loft --skill` / `loft ls --no-caddy`） | 原生编译 Mach-O 二进制，`--skill` 编译期嵌入常量；`loft ls` 对 Caddy 与 `launchctl` 采用缓存/可配置短超时并行拉取，不拖慢核心进程扫描。 |
