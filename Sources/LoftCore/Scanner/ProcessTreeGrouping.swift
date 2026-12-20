@@ -137,12 +137,12 @@ extension BuildContext {
         let sockets = mergeSocketArrays(sortedTrees.flatMap(\.listeningSockets))
         let routes = sockets.flatMap { caddyRoutesByPort[$0.port] ?? [] }
         let firstTree = sortedTrees[0]
-        let fallbackTitle = firstTree.launchdLabel ?? firstTree.root.name
-        let title = bucket.service?.name ?? bucket.project?.displayName ?? fallbackTitle
+        let bundlePath = appBundlePath(from: firstTree.root.executablePath)
+        let title = resolveDisplayTitle(bucket: bucket, firstTree: firstTree, bundlePath: bundlePath)
         let logo = LogoEnricher.resolve(
             customLogoPath: bucket.service?.logoPath,
             projectRoot: bucket.project?.rootPath,
-            appBundlePath: appBundlePath(from: firstTree.root.executablePath),
+            appBundlePath: bundlePath,
             commandLine: firstTree.root.commandLine
         )
         let isOwn = (bucket.project?.isOwnProject ?? false)
@@ -319,6 +319,46 @@ extension BuildContext {
     func appBundlePath(from exePath: String?) -> String? {
         guard let exePath, let range = exePath.range(of: ".app/") else { return nil }
         return String(exePath[..<range.upperBound].dropLast())
+    }
+
+    private static let genericBundleDirNames: Set<String> = [
+        "macos", "data", "resources", "helpers", "contents", "bin", "frameworks"
+    ]
+
+    func resolveDisplayTitle(bucket: GroupBucket, firstTree: ProcessTree, bundlePath: String?) -> String {
+        if let serviceName = bucket.service?.name, !serviceName.isEmpty {
+            return serviceName
+        }
+        let appName = bundlePath.map {
+            URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent
+        }
+        if let project = bucket.project {
+            let genericName = Self.genericBundleDirNames.contains(project.displayName.lowercased())
+            if !genericName || project.isOwnProject {
+                return project.displayName
+            }
+            if let appName, !appName.isEmpty {
+                return appName
+            }
+        }
+        if let appName, !appName.isEmpty {
+            return appName
+        }
+        if let label = firstTree.launchdLabel {
+            return Self.cleanLaunchdDisplayName(label)
+        }
+        return firstTree.root.name
+    }
+
+    static func cleanLaunchdDisplayName(_ label: String) -> String {
+        if label.hasPrefix("application.") {
+            let parts = label.dropFirst("application.".count).split(separator: ".")
+            let trimmed = parts.reversed().drop { $0.allSatisfy(\.isNumber) }.reversed()
+            if let last = trimmed.last, !last.isEmpty {
+                return String(last)
+            }
+        }
+        return label
     }
 
     func isOwnLaunchd(_ label: String?) -> Bool {

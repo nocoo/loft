@@ -13,6 +13,7 @@ public enum MenuBarFormat: String, Sendable, Codable, Equatable {
 }
 
 public enum SortOption: String, Sendable, Codable, Equatable {
+    case importance
     case memoryDesc
     case cpuDesc
     case uptimeDesc
@@ -29,14 +30,14 @@ public struct ScanConfig: Sendable, Codable, Equatable {
     public static let `default` = ScanConfig(
         backgroundIntervalSec: 8,
         foregroundIntervalSec: 2,
-        includeSystemPorts: true,
+        includeSystemPorts: false,
         showNonListeningManaged: true
     )
 
     public init(
         backgroundIntervalSec: Int = 8,
         foregroundIntervalSec: Int = 2,
-        includeSystemPorts: Bool = true,
+        includeSystemPorts: Bool = false,
         showNonListeningManaged: Bool = true
     ) {
         self.backgroundIntervalSec = backgroundIntervalSec
@@ -190,7 +191,7 @@ public struct UIConfig: Sendable, Codable, Equatable {
     public static let `default` = UIConfig(
         menuBarFormat: .countAndMemory,
         launchAtLogin: false,
-        defaultSort: .memoryDesc,
+        defaultSort: .importance,
         logBufferLines: 2000,
         logBufferMaxBytes: 2_097_152
     )
@@ -198,7 +199,7 @@ public struct UIConfig: Sendable, Codable, Equatable {
     public init(
         menuBarFormat: MenuBarFormat = .countAndMemory,
         launchAtLogin: Bool = false,
-        defaultSort: SortOption = .memoryDesc,
+        defaultSort: SortOption = .importance,
         logBufferLines: Int = 2000,
         logBufferMaxBytes: Int = 2_097_152
     ) {

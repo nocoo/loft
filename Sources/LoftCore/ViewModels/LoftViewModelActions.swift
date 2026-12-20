@@ -467,11 +467,16 @@ extension LoftViewModel {
     @discardableResult
     public func saveConfig(_ updated: LoftConfig) -> String? {
         let oldDefaultSort = config.ui.defaultSort
+        let oldIncludeSystem = config.scan.includeSystemPorts
         do {
             try context.configStore.save(updated)
             config = updated
             if updated.ui.defaultSort != oldDefaultSort {
                 sortOrder = updated.ui.defaultSort
+                sortAscending = Self.defaultAscending(for: updated.ui.defaultSort)
+            }
+            if updated.scan.includeSystemPorts != oldIncludeSystem {
+                showSystemProcesses = updated.scan.includeSystemPorts
             }
             actionError = nil
             return nil

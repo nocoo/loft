@@ -9,6 +9,8 @@ public final class LoftViewModel {
     public internal(set) var services: [ServiceDefinition]
     public var searchText: String = ""
     public var sortOrder: SortOption
+    public var sortAscending: Bool
+    public var showSystemProcesses: Bool
     public var selectedPopoverFilter: PopoverFilter = .all
     public var expandedGroupKeys: Set<String> = []
     public private(set) var stoppingTargets: Set<String> = []
@@ -19,6 +21,7 @@ public final class LoftViewModel {
     public var cleanPreviewResult: CleanResultData? { cleanPreviewState?.result }
     public var isCleaningIdle: Bool = false
     public var cleanStatusNotice: String?
+    public var actionNotice: String?
     public var actionError: String?
     public var scanError: String?
     public private(set) var lastSuccessfulScanAt: Date?
@@ -37,6 +40,8 @@ public final class LoftViewModel {
         let loadedCfg = (try? context.configStore.load()) ?? .default
         self.config = loadedCfg
         self.sortOrder = loadedCfg.ui.defaultSort
+        self.sortAscending = Self.defaultAscending(for: loadedCfg.ui.defaultSort)
+        self.showSystemProcesses = loadedCfg.scan.includeSystemPorts
         self.services = (try? context.serviceStore.load().services) ?? []
     }
 
@@ -108,44 +113,6 @@ public final class LoftViewModel {
             String(node.pid) == query
                 || node.name.lowercased().contains(query)
                 || node.commandLine.lowercased().contains(query)
-        }
-    }
-
-    public func sortGroups(_ groups: [ServiceGroup]) -> [ServiceGroup] {
-        switch sortOrder {
-        case .memoryDesc:
-            return groups.sorted {
-                if $0.totalFootprintBytes != $1.totalFootprintBytes {
-                    return $0.totalFootprintBytes > $1.totalFootprintBytes
-                }
-                return $0.projectKey < $1.projectKey
-            }
-        case .cpuDesc:
-            return groups.sorted {
-                let lhs = $0.totalCPUPercent ?? -1
-                let rhs = $1.totalCPUPercent ?? -1
-                if lhs != rhs { return lhs > rhs }
-                return $0.projectKey < $1.projectKey
-            }
-        case .portAsc:
-            return groups.sorted {
-                let lhs = $0.listeningSockets.first?.port ?? Int.max
-                let rhs = $1.listeningSockets.first?.port ?? Int.max
-                if lhs != rhs { return lhs < rhs }
-                return $0.projectKey < $1.projectKey
-            }
-        case .nameAsc:
-            return groups.sorted {
-                let cmp = $0.title.localizedCaseInsensitiveCompare($1.title)
-                return cmp == .orderedSame ? $0.projectKey < $1.projectKey : cmp == .orderedAscending
-            }
-        case .uptimeDesc:
-            return groups.sorted {
-                let lhs = $0.trees.first?.root.startTimeEpochUs ?? Int64.max
-                let rhs = $1.trees.first?.root.startTimeEpochUs ?? Int64.max
-                if lhs != rhs { return lhs < rhs }
-                return $0.projectKey < $1.projectKey
-            }
         }
     }
 
@@ -225,10 +192,16 @@ public final class LoftViewModel {
         actionError = nil
     }
 
+    public func dismissActionNotice() {
+        actionNotice = nil
+    }
+
     public func reloadConfiguration() {
         do {
             config = try context.configStore.load()
             sortOrder = config.ui.defaultSort
+            sortAscending = Self.defaultAscending(for: config.ui.defaultSort)
+            showSystemProcesses = config.scan.includeSystemPorts
             services = try context.serviceStore.load().services
             scanError = nil
         } catch {

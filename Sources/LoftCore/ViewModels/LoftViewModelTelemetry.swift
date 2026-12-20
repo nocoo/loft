@@ -44,6 +44,13 @@ public enum PopoverFilter: String, Sendable, CaseIterable, Equatable {
 public struct PopoverDisplayData: Sendable {
     public let groups: [ServiceGroup]
     public let counts: [PopoverFilter: Int]
+    public let hiddenSystemCount: Int
+
+    public init(groups: [ServiceGroup], counts: [PopoverFilter: Int], hiddenSystemCount: Int = 0) {
+        self.groups = groups
+        self.counts = counts
+        self.hiddenSystemCount = hiddenSystemCount
+    }
 }
 
 extension LoftViewModel {
@@ -171,12 +178,24 @@ extension LoftViewModel {
     public func popoverDisplayData() -> PopoverDisplayData {
         guard let snapshot else {
             let emptyCounts = Dictionary(uniqueKeysWithValues: PopoverFilter.allCases.map { ($0, 0) })
-            return PopoverDisplayData(groups: [], counts: emptyCounts)
+            return PopoverDisplayData(groups: [], counts: emptyCounts, hiddenSystemCount: 0)
         }
+        let alertMap = activeAlertSeverityByGroupKey(in: snapshot)
+        var hiddenSystem = 0
+        var visible: [ServiceGroup] = []
+        for group in snapshot.groups {
+            let hasAlert = alertMap[group.projectKey] != nil || alertMap[group.id] != nil
+            if !showSystemProcesses && group.isSystemProcess && !hasAlert {
+                hiddenSystem += 1
+                continue
+            }
+            visible.append(group)
+        }
+
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         var bySection: [ServiceSection: [ServiceGroup]] = [:]
         var allMatched: [ServiceGroup] = []
-        for group in snapshot.groups where query.isEmpty || groupMatchesQuery(group, query: query) {
+        for group in visible where query.isEmpty || groupMatchesQuery(group, query: query) {
             bySection[group.section, default: []].append(group)
             allMatched.append(group)
         }
@@ -189,7 +208,169 @@ extension LoftViewModel {
         } else {
             allMatched
         }
-        return PopoverDisplayData(groups: sortGroups(target), counts: counts)
+        return PopoverDisplayData(
+            groups: sortGroups(target),
+            counts: counts,
+            hiddenSystemCount: hiddenSystem
+        )
+    }
+
+    public var hiddenSystemProcessCount: Int {
+        popoverDisplayData().hiddenSystemCount
+    }
+
+    public var visibleGroupCount: Int {
+        popoverDisplayData().counts[.all] ?? 0
+    }
+
+    public static func defaultAscending(for option: SortOption) -> Bool {
+        option == .portAsc || option == .nameAsc
+    }
+
+    public func toggleSort(by option: SortOption) {
+        if sortOrder == option {
+            sortAscending.toggle()
+        } else {
+            sortOrder = option
+            sortAscending = Self.defaultAscending(for: option)
+        }
+    }
+
+    public func applySortOption(_ option: SortOption) {
+        sortOrder = option
+        sortAscending = Self.defaultAscending(for: option)
+    }
+
+    public func sortGroups(_ groups: [ServiceGroup]) -> [ServiceGroup] {
+        let alertMap = snapshot.map { activeAlertSeverityByGroupKey(in: $0) } ?? [:]
+        let asc = sortAscending
+        return groups.sorted { lhs, rhs in
+            compareGroups(lhs, rhs, by: sortOrder, ascending: asc, alertMap: alertMap)
+        }
+    }
+
+    private func compareGroups(
+        _ lhs: ServiceGroup,
+        _ rhs: ServiceGroup,
+        by option: SortOption,
+        ascending: Bool,
+        alertMap: [String: Int]
+    ) -> Bool {
+        switch option {
+        case .importance:
+            return compareImportance(lhs, rhs, ascending: ascending, alertMap: alertMap)
+        case .memoryDesc:
+            return compareUInt64(lhs.totalFootprintBytes, rhs.totalFootprintBytes, ascending: ascending)
+                ?? (lhs.projectKey < rhs.projectKey)
+        case .cpuDesc:
+            return compareDouble(lhs.totalCPUPercent ?? -1, rhs.totalCPUPercent ?? -1, ascending: ascending)
+                ?? (lhs.projectKey < rhs.projectKey)
+        case .portAsc:
+            let lPort = lhs.listeningSockets.first?.port
+            let rPort = rhs.listeningSockets.first?.port
+            return compareOptionalInt(lPort, rPort, ascending: ascending) ?? (lhs.projectKey < rhs.projectKey)
+        case .nameAsc:
+            let cmp = lhs.title.localizedCaseInsensitiveCompare(rhs.title)
+            if cmp != .orderedSame {
+                return ascending ? cmp == .orderedAscending : cmp == .orderedDescending
+            }
+            return lhs.projectKey < rhs.projectKey
+        case .uptimeDesc:
+            let lStart = oldestStartTimeUs(for: lhs)
+            let rStart = oldestStartTimeUs(for: rhs)
+            return compareOptionalStartUs(lStart, rStart, ascending: ascending) ?? (lhs.projectKey < rhs.projectKey)
+        }
+    }
+
+    private func compareImportance(
+        _ lhs: ServiceGroup,
+        _ rhs: ServiceGroup,
+        ascending: Bool,
+        alertMap: [String: Int]
+    ) -> Bool {
+        let lRank = importanceRank(lhs, alertMap: alertMap)
+        let rRank = importanceRank(rhs, alertMap: alertMap)
+        if lRank != rRank { return ascending ? lRank > rRank : lRank < rRank }
+        if let memCmp = compareUInt64(lhs.totalFootprintBytes, rhs.totalFootprintBytes, ascending: ascending) {
+            return memCmp
+        }
+        if lhs.listeningSockets.count != rhs.listeningSockets.count {
+            return lhs.listeningSockets.count > rhs.listeningSockets.count
+        }
+        return lhs.projectKey < rhs.projectKey
+    }
+
+    private func compareUInt64(_ lhs: UInt64, _ rhs: UInt64, ascending: Bool) -> Bool? {
+        guard lhs != rhs else { return nil }
+        return ascending ? lhs < rhs : lhs > rhs
+    }
+
+    private func compareDouble(_ lhs: Double, _ rhs: Double, ascending: Bool) -> Bool? {
+        guard lhs != rhs else { return nil }
+        return ascending ? lhs < rhs : lhs > rhs
+    }
+
+    private func compareOptionalInt(_ lhs: Int?, _ rhs: Int?, ascending: Bool) -> Bool? {
+        guard lhs != rhs else { return nil }
+        guard let lVal = lhs else { return false }
+        guard let rVal = rhs else { return true }
+        return ascending ? lVal < rVal : lVal > rVal
+    }
+
+    private func compareOptionalStartUs(_ lhs: Int64?, _ rhs: Int64?, ascending: Bool) -> Bool? {
+        guard lhs != rhs else { return nil }
+        guard let lVal = lhs else { return false }
+        guard let rVal = rhs else { return true }
+        return ascending ? lVal > rVal : lVal < rVal
+    }
+
+    private func importanceRank(_ group: ServiceGroup, alertMap: [String: Int]) -> Int {
+        if let alertRank = alertMap[group.projectKey] ?? alertMap[group.id] {
+            return alertRank
+        }
+        switch group.section {
+        case .services:
+            switch group.serviceState {
+            case .portConflict, .ambiguous: return 2
+            case .runningManaged: return 3
+            case .runningExternal: return 4
+            case .stopped, .none: return 5
+            }
+        case .dev:
+            let isHot = group.isOwnProject && (!group.listeningSockets.isEmpty || !group.caddyRoutes.isEmpty)
+            return isHot ? 6 : 7
+        case .background:
+            return group.isOwnProject ? 8 : 9
+        case .otherPorts:
+            return group.listeningSockets.isEmpty ? 11 : 10
+        }
+    }
+
+    private func activeAlertSeverityByGroupKey(in snap: ScanSnapshot) -> [String: Int] {
+        var ranks: [String: Int] = [:]
+        for alert in snap.alerts where alert.status == .active {
+            let score = alert.severity == .critical ? 0 : 1
+            for key in [alert.targetKey, alert.groupID].compactMap({ $0 }) {
+                ranks[key] = min(ranks[key] ?? Int.max, score)
+            }
+        }
+        return ranks
+    }
+
+    public func oldestStartTimeUs(for group: ServiceGroup) -> Int64? {
+        group.trees.map(\.root.startTimeEpochUs).min()
+    }
+
+    public func formattedUptime(for group: ServiceGroup) -> String {
+        guard let startUs = oldestStartTimeUs(for: group), startUs > 0 else { return "—" }
+        let nowSec = context.clock.nowDate().timeIntervalSince1970
+        let elapsed = max(0, Int(nowSec - Double(startUs) / 1_000_000.0))
+        if elapsed < 60 { return "\(elapsed)s" }
+        let mins = elapsed / 60
+        if mins < 60 { return "\(mins)m" }
+        let hours = mins / 60
+        if hours < 24 { return "\(hours)h \(mins % 60)m" }
+        return "\(hours / 24)d \(hours % 24)h"
     }
 
     public func remainingSeconds(for token: ForceCloseToken) -> Int? {
