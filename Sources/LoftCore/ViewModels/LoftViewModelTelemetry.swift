@@ -184,8 +184,7 @@ extension LoftViewModel {
         var hiddenSystem = 0
         var visible: [ServiceGroup] = []
         for group in snapshot.groups {
-            let hasAlert = alertMap[group.projectKey] != nil || alertMap[group.id] != nil
-            if !showSystemProcesses && group.isSystemProcess && !hasAlert {
+            if !shouldIncludeGroup(group, alertMap: alertMap) {
                 hiddenSystem += 1
                 continue
             }
@@ -254,7 +253,7 @@ extension LoftViewModel {
         _ rhs: ServiceGroup,
         by option: SortOption,
         ascending: Bool,
-        alertMap: [String: Int]
+        alertMap: [String: AlertSeverity]
     ) -> Bool {
         switch option {
         case .importance:
@@ -286,7 +285,7 @@ extension LoftViewModel {
         _ lhs: ServiceGroup,
         _ rhs: ServiceGroup,
         ascending: Bool,
-        alertMap: [String: Int]
+        alertMap: [String: AlertSeverity]
     ) -> Bool {
         let lRank = importanceRank(lhs, alertMap: alertMap)
         let rRank = importanceRank(rhs, alertMap: alertMap)
@@ -324,18 +323,14 @@ extension LoftViewModel {
         return ascending ? lVal > rVal : lVal < rVal
     }
 
-    private func importanceRank(_ group: ServiceGroup, alertMap: [String: Int]) -> Int {
-        if let alertRank = alertMap[group.projectKey] ?? alertMap[group.id] {
-            return alertRank
+    private func importanceRank(_ group: ServiceGroup, alertMap: [String: AlertSeverity]) -> Int {
+        if let severity = alertMap[group.projectKey] ?? alertMap[group.id] {
+            if severity == .critical { return 0 }
+            if severity == .warning { return 1 }
         }
         switch group.section {
         case .services:
-            switch group.serviceState {
-            case .portConflict, .ambiguous: return 2
-            case .runningManaged: return 3
-            case .runningExternal: return 4
-            case .stopped, .none: return 5
-            }
+            return serviceImportanceRank(group.serviceState)
         case .dev:
             let isHot = group.isOwnProject && (!group.listeningSockets.isEmpty || !group.caddyRoutes.isEmpty)
             return isHot ? 6 : 7
@@ -346,15 +341,50 @@ extension LoftViewModel {
         }
     }
 
-    private func activeAlertSeverityByGroupKey(in snap: ScanSnapshot) -> [String: Int] {
-        var ranks: [String: Int] = [:]
+    private func serviceImportanceRank(_ state: ServiceRuntimeState?) -> Int {
+        switch state {
+        case .portConflict, .ambiguous: return 2
+        case .runningManaged: return 3
+        case .runningExternal: return 4
+        case .stopped, .none: return 5
+        }
+    }
+
+    func shouldIncludeGroup(_ group: ServiceGroup, alertMap: [String: AlertSeverity]) -> Bool {
+        if showSystemProcesses || !group.isSystemProcess {
+            return true
+        }
+        return alertMap[group.projectKey] != nil || alertMap[group.id] != nil
+    }
+
+    public func activeAlertSeverity(for group: ServiceGroup?) -> AlertSeverity? {
+        guard let group, let snapshot else { return nil }
+        let alertMap = activeAlertSeverityByGroupKey(in: snapshot)
+        return alertMap[group.projectKey] ?? alertMap[group.id]
+    }
+
+    func activeAlertSeverityByGroupKey(in snap: ScanSnapshot) -> [String: AlertSeverity] {
+        var result: [String: AlertSeverity] = [:]
         for alert in snap.alerts where alert.status == .active {
-            let score = alert.severity == .critical ? 0 : 1
             for key in [alert.targetKey, alert.groupID].compactMap({ $0 }) {
-                ranks[key] = min(ranks[key] ?? Int.max, score)
+                if let existing = result[key] {
+                    if Self.severityOrder(alert.severity) < Self.severityOrder(existing) {
+                        result[key] = alert.severity
+                    }
+                } else {
+                    result[key] = alert.severity
+                }
             }
         }
-        return ranks
+        return result
+    }
+
+    private static func severityOrder(_ severity: AlertSeverity) -> Int {
+        switch severity {
+        case .critical: 0
+        case .warning: 1
+        case .info: 2
+        }
     }
 
     public func oldestStartTimeUs(for group: ServiceGroup) -> Int64? {

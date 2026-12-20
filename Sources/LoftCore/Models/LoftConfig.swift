@@ -187,13 +187,15 @@ public struct UIConfig: Sendable, Codable, Equatable {
     public var defaultSort: SortOption
     public var logBufferLines: Int
     public var logBufferMaxBytes: Int
+    public var autoFetchHexlyIcons: Bool
 
     public static let `default` = UIConfig(
         menuBarFormat: .countAndMemory,
         launchAtLogin: false,
         defaultSort: .importance,
         logBufferLines: 2000,
-        logBufferMaxBytes: 2_097_152
+        logBufferMaxBytes: 2_097_152,
+        autoFetchHexlyIcons: false
     )
 
     public init(
@@ -201,13 +203,41 @@ public struct UIConfig: Sendable, Codable, Equatable {
         launchAtLogin: Bool = false,
         defaultSort: SortOption = .importance,
         logBufferLines: Int = 2000,
-        logBufferMaxBytes: Int = 2_097_152
+        logBufferMaxBytes: Int = 2_097_152,
+        autoFetchHexlyIcons: Bool = false
     ) {
         self.menuBarFormat = menuBarFormat
         self.launchAtLogin = launchAtLogin
         self.defaultSort = defaultSort
         self.logBufferLines = logBufferLines
         self.logBufferMaxBytes = logBufferMaxBytes
+        self.autoFetchHexlyIcons = autoFetchHexlyIcons
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case menuBarFormat
+        case launchAtLogin
+        case defaultSort
+        case logBufferLines
+        case logBufferMaxBytes
+        case autoFetchHexlyIcons
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = UIConfig.default
+        self.menuBarFormat = try container.decodeIfPresent(MenuBarFormat.self, forKey: .menuBarFormat)
+            ?? defaults.menuBarFormat
+        self.launchAtLogin = try container.decodeIfPresent(Bool.self, forKey: .launchAtLogin)
+            ?? defaults.launchAtLogin
+        self.defaultSort = try container.decodeIfPresent(SortOption.self, forKey: .defaultSort)
+            ?? defaults.defaultSort
+        self.logBufferLines = try container.decodeIfPresent(Int.self, forKey: .logBufferLines)
+            ?? defaults.logBufferLines
+        self.logBufferMaxBytes = try container.decodeIfPresent(Int.self, forKey: .logBufferMaxBytes)
+            ?? defaults.logBufferMaxBytes
+        self.autoFetchHexlyIcons = try container.decodeIfPresent(Bool.self, forKey: .autoFetchHexlyIcons)
+            ?? defaults.autoFetchHexlyIcons
     }
 }
 

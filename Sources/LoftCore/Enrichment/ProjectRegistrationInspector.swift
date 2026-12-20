@@ -15,29 +15,35 @@ public struct ProjectScriptOption: Sendable, Equatable, Identifiable {
 
 public struct ProjectRegistrationPreview: Sendable, Equatable {
     public let rootPath: String
+    public let gitRootPath: String?
     public let suggestedID: String
     public let suggestedName: String
     public let suggestedCommand: [String]
     public let suggestedPorts: [Int]
+    public let fallbackPorts: [Int]
     public let scriptOptions: [ProjectScriptOption]
     public let githubRepo: GitHubRepoSlug?
     public let localLogo: LogoDescriptor
 
     public init(
         rootPath: String,
+        gitRootPath: String? = nil,
         suggestedID: String,
         suggestedName: String,
         suggestedCommand: [String],
         suggestedPorts: [Int],
+        fallbackPorts: [Int] = [],
         scriptOptions: [ProjectScriptOption],
         githubRepo: GitHubRepoSlug?,
         localLogo: LogoDescriptor
     ) {
         self.rootPath = rootPath
+        self.gitRootPath = gitRootPath
         self.suggestedID = suggestedID
         self.suggestedName = suggestedName
         self.suggestedCommand = suggestedCommand
         self.suggestedPorts = suggestedPorts
+        self.fallbackPorts = fallbackPorts
         self.scriptOptions = scriptOptions
         self.githubRepo = githubRepo
         self.localLogo = localLogo
@@ -45,7 +51,7 @@ public struct ProjectRegistrationPreview: Sendable, Equatable {
 }
 
 public enum ProjectRegistrationInspector {
-    private static let preferredScripts = ["start", "dev", "serve", "preview"]
+    private static let trustedLaunchScripts = ["start", "dev", "serve", "preview"]
 
     public static func inspect(
         directory: String,
@@ -53,45 +59,47 @@ public enum ProjectRegistrationInspector {
         projectRoots: [String] = [],
         homeDirectory: String = FileManager.default.homeDirectoryForCurrentUser.path
     ) -> ProjectRegistrationPreview {
-        let canonical = ServiceMatcher.canonicalPath(directory)
-        let project = ProjectEnricher.enrich(
-            cwd: canonical,
+        let executionPath = ServiceMatcher.canonicalPath(directory)
+        let executionURL = URL(fileURLWithPath: executionPath, isDirectory: true)
+        let enclosingProject = ProjectEnricher.enrich(
+            cwd: executionPath,
             projectRoots: projectRoots,
             homeDirectory: homeDirectory
         )
-        let rootPath = project?.rootPath ?? canonical
-        let rootURL = URL(fileURLWithPath: rootPath, isDirectory: true)
-        let folderName = rootURL.lastPathComponent
-        let displayName = project?.displayName ?? folderName
+        let gitRootPath = enclosingProject?.rootPath
+        let folderName = executionURL.lastPathComponent
+        let packageName = readPackageName(at: executionURL)
+        let fallbackName = folderName.isEmpty ? (enclosingProject?.displayName ?? "service") : folderName
+        let displayName = packageName ?? fallbackName
         let slug = sanitizeSlug(folderName.isEmpty ? displayName : folderName)
-        let githubRepo = GitRemoteParser.parseGitHubOrigin(at: rootPath)
-        let scriptOptions = detectPackageScripts(at: rootURL)
-        let suggestedCommand = chooseDefaultCommand(at: rootURL, scriptOptions: scriptOptions)
-        let ports = detectPorts(
-            at: rootURL,
-            slug: slug,
-            selectedScript: scriptOptions.first { $0.command == suggestedCommand },
-            caddyRoutes: caddyRoutes
-        )
-        let logo = LogoEnricher.resolve(
-            customLogoPath: nil,
-            projectRoot: rootPath,
-            appBundlePath: nil,
+        let githubRepo = GitRemoteParser.parseGitHubOrigin(at: executionPath)
+            ?? gitRootPath.flatMap { GitRemoteParser.parseGitHubOrigin(at: $0) }
+        let scriptOptions = detectPackageScripts(at: executionURL)
+        let suggestedCommand = chooseDefaultCommand(at: executionURL, scriptOptions: scriptOptions)
+        let selectedScript = scriptOptions.first { $0.command == suggestedCommand }
+        let fallbackPorts = detectBasePorts(at: executionURL, slug: slug, caddyRoutes: caddyRoutes)
+        let suggestedPorts = selectedScript?.detectedPort.map { [$0] } ?? fallbackPorts
+        let localLogo = resolveLocalLogo(
+            executionPath: executionPath,
+            gitRootPath: gitRootPath,
             commandLine: suggestedCommand.joined(separator: " ")
         )
         return ProjectRegistrationPreview(
-            rootPath: rootPath,
+            rootPath: executionPath,
+            gitRootPath: gitRootPath,
             suggestedID: slug,
             suggestedName: displayName,
             suggestedCommand: suggestedCommand,
-            suggestedPorts: ports,
+            suggestedPorts: suggestedPorts,
+            fallbackPorts: fallbackPorts,
             scriptOptions: scriptOptions,
             githubRepo: githubRepo,
-            localLogo: logo
+            localLogo: localLogo
         )
     }
 
-    public static func sanitizeSlug(_ raw: String) -> String {
+    public static func sanitizeSlug(_ raw: String, maxLength: Int = 64) -> String {
+        let limit = max(1, min(64, maxLength))
         let lowered = raw.lowercased()
         var out = ""
         var prevHyphen = false
@@ -103,9 +111,49 @@ public enum ProjectRegistrationInspector {
                 out.append("-")
                 prevHyphen = true
             }
+            if out.count >= limit { break }
         }
         while out.hasSuffix("-") { out.removeLast() }
         return ServiceStore.isValidServiceID(out) ? out : "service"
+    }
+
+    private static func resolveLocalLogo(
+        executionPath: String,
+        gitRootPath: String?,
+        commandLine: String
+    ) -> LogoDescriptor {
+        let local = LogoEnricher.resolve(
+            customLogoPath: nil,
+            projectRoot: executionPath,
+            appBundlePath: nil,
+            commandLine: commandLine
+        )
+        if case .projectAsset = local {
+            return local
+        }
+        if let gitRootPath, gitRootPath != executionPath {
+            let parent = LogoEnricher.resolve(
+                customLogoPath: nil,
+                projectRoot: gitRootPath,
+                appBundlePath: nil,
+                commandLine: commandLine
+            )
+            if case .projectAsset = parent {
+                return parent
+            }
+        }
+        return local
+    }
+
+    private static func readPackageName(at rootURL: URL) -> String? {
+        let pkgURL = rootURL.appendingPathComponent("package.json")
+        guard let data = try? Data(contentsOf: pkgURL),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let name = json["name"] as? String else {
+            return nil
+        }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     private static func detectPackageScripts(at rootURL: URL) -> [ProjectScriptOption] {
@@ -117,8 +165,8 @@ public enum ProjectRegistrationInspector {
             return []
         }
         let runner = detectJSRunner(at: rootURL)
-        let orderedKeys = preferredScripts.filter { scripts[$0] != nil }
-            + scripts.keys.filter { !preferredScripts.contains($0) }.sorted()
+        let orderedKeys = trustedLaunchScripts.filter { scripts[$0] != nil }
+            + scripts.keys.filter { !trustedLaunchScripts.contains($0) }.sorted()
         return orderedKeys.compactMap { name in
             guard let body = scripts[name] else { return nil }
             return ProjectScriptOption(
@@ -145,8 +193,13 @@ public enum ProjectRegistrationInspector {
     }
 
     private static func chooseDefaultCommand(at rootURL: URL, scriptOptions: [ProjectScriptOption]) -> [String] {
-        if let first = scriptOptions.first { return first.command }
+        if let trusted = scriptOptions.first(where: { trustedLaunchScripts.contains($0.name) }) {
+            return trusted.command
+        }
         let fm = FileManager.default
+        if fm.fileExists(atPath: rootURL.appendingPathComponent("package.json").path) {
+            return detectJSRunner(at: rootURL) + ["start"]
+        }
         if fm.fileExists(atPath: rootURL.appendingPathComponent("Package.swift").path) {
             return ["swift", "run"]
         }
@@ -162,33 +215,28 @@ public enum ProjectRegistrationInspector {
         return ["bun", "run", "start"]
     }
 
-    private static func detectPorts(
+    private static func detectBasePorts(
         at rootURL: URL,
         slug: String,
-        selectedScript: ProjectScriptOption?,
         caddyRoutes: [CaddyRoute]
     ) -> [Int] {
-        var found: [Int] = []
-        if let port = selectedScript?.detectedPort {
-            found.append(port)
-        }
         for envFile in [".env.local", ".env"] {
             let envURL = rootURL.appendingPathComponent(envFile)
             if let text = try? String(contentsOf: envURL, encoding: .utf8),
-               let port = extractPortFromEnv(text),
-               !found.contains(port) {
-                found.append(port)
+               let port = extractPortFromEnv(text) {
+                return [port]
             }
         }
+        var caddyPorts: [Int] = []
         for route in caddyRoutes where route.scope == .local {
             guard let port = route.upstreamPort else { continue }
             let hostPrefix = route.host.split(separator: ".").first.map { String($0).lowercased() } ?? ""
             let matchesSlug = hostPrefix == slug || hostPrefix == slug.replacingOccurrences(of: "-", with: "")
-            if matchesSlug, !found.contains(port) {
-                found.append(port)
+            if matchesSlug, !caddyPorts.contains(port) {
+                caddyPorts.append(port)
             }
         }
-        return found
+        return caddyPorts.sorted()
     }
 
     private static func extractPortFromEnv(_ text: String) -> Int? {

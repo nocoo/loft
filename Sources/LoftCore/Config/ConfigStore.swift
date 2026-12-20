@@ -204,7 +204,8 @@ private enum ConfigKeyCodec {
             "ui.launchAtLogin": { "\($0.ui.launchAtLogin)" },
             "ui.defaultSort": { $0.ui.defaultSort.rawValue },
             "ui.logBufferLines": { "\($0.ui.logBufferLines)" },
-            "ui.logBufferMaxBytes": { "\($0.ui.logBufferMaxBytes)" }
+            "ui.logBufferMaxBytes": { "\($0.ui.logBufferMaxBytes)" },
+            "ui.autoFetchHexlyIcons": { "\($0.ui.autoFetchHexlyIcons)" }
         ]
         guard let getter = getters[key] else {
             throw LoftError(code: .invalidArgs, message: "Unknown config key '\(key)'.")
@@ -314,6 +315,9 @@ private enum ConfigKeyCodec {
         },
         "ui.logBufferMaxBytes": { val, cfg in
             cfg.ui.logBufferMaxBytes = try parseInt(val, key: "ui.logBufferMaxBytes")
+        },
+        "ui.autoFetchHexlyIcons": { val, cfg in
+            cfg.ui.autoFetchHexlyIcons = try parseBool(val, key: "ui.autoFetchHexlyIcons")
         }
     ]
 

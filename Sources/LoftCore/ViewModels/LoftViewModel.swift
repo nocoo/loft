@@ -14,6 +14,7 @@ public final class LoftViewModel {
     public var selectedPopoverFilter: PopoverFilter = .all
     public var expandedGroupKeys: Set<String> = []
     public private(set) var stoppingTargets: Set<String> = []
+    public private(set) var registeringGroups: Set<String> = []
     public private(set) var pendingForceTokens: [String: ForceCloseToken] = [:]
     public private(set) var memoryHistoryBytes: [UInt64] = []
     public private(set) var cpuHistoryPercent: [Double] = []
@@ -24,6 +25,7 @@ public final class LoftViewModel {
     public var actionNotice: String?
     public var actionError: String?
     public var scanError: String?
+    private var noticeAutoDismissTask: Task<Void, Never>?
     public private(set) var lastSuccessfulScanAt: Date?
     public var lastError: String? { actionError ?? scanError }
     public var isPopoverVisible: Bool = false
@@ -90,13 +92,38 @@ public final class LoftViewModel {
 
     public func filteredGroups(in section: ServiceSection) -> [ServiceGroup] {
         guard let snapshot else { return [] }
+        let alertMap = activeAlertSeverityByGroupKey(in: snapshot)
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let matches = snapshot.groups.filter { group in
             guard group.section == section else { return false }
+            guard shouldIncludeGroup(group, alertMap: alertMap) else { return false }
             guard !query.isEmpty else { return true }
             return groupMatchesQuery(group, query: query)
         }
         return sortGroups(matches)
+    }
+
+    public func setShowSystemProcesses(_ show: Bool) {
+        showSystemProcesses = show
+        if config.scan.includeSystemPorts != show {
+            var next = config
+            next.scan.includeSystemPorts = show
+            _ = saveConfig(next)
+        }
+    }
+
+    public func showActionNotice(_ message: String, autoDismissAfterSec: Double = 5.0) {
+        noticeAutoDismissTask?.cancel()
+        actionNotice = message
+        guard autoDismissAfterSec > 0 else { return }
+        noticeAutoDismissTask = Task { @MainActor [weak self] in
+            let nanos = UInt64(autoDismissAfterSec * 1_000_000_000)
+            try? await Task.sleep(nanoseconds: nanos)
+            guard !Task.isCancelled else { return }
+            if self?.actionNotice == message {
+                self?.actionNotice = nil
+            }
+        }
     }
 
     func groupMatchesQuery(_ group: ServiceGroup, query: String) -> Bool {
@@ -193,6 +220,8 @@ public final class LoftViewModel {
     }
 
     public func dismissActionNotice() {
+        noticeAutoDismissTask?.cancel()
+        noticeAutoDismissTask = nil
         actionNotice = nil
     }
 
@@ -243,6 +272,10 @@ public final class LoftViewModel {
         } catch {
             scanError = error.localizedDescription
         }
+    }
+
+    func setRegistering(_ key: String, active: Bool) {
+        if active { registeringGroups.insert(key) } else { registeringGroups.remove(key) }
     }
 
     func setStopping(_ key: String, active: Bool) {

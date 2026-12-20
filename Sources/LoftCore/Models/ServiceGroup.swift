@@ -145,16 +145,22 @@ public struct ServiceGroup: Sendable, Codable, Equatable, Identifiable {
         if serviceDefinition != nil || isOwnProject || section == .services || section == .dev {
             return false
         }
+        if caddyRoutes.contains(where: { $0.scope == .local }) {
+            return false
+        }
         guard !trees.isEmpty else { return false }
         return trees.allSatisfy(Self.isSystemTree)
     }
 
     private static let systemLabelPrefixes = ["com.apple.", "com.openssh."]
     private static let systemExecPrefixes = [
-        "/System/", "/usr/libexec/", "/usr/sbin/", "/usr/bin/", "/bin/", "/sbin/", "/Library/Apple/"
+        "/System/", "/usr/libexec/", "/usr/sbin/", "/sbin/", "/Library/Apple/"
     ]
 
     private static func isSystemTree(_ tree: ProcessTree) -> Bool {
+        if tree.origin.kind == .terminal || tree.origin.kind == .codingAgent {
+            return false
+        }
         if let label = tree.launchdLabel?.lowercased(),
            systemLabelPrefixes.contains(where: { label.hasPrefix($0) }) {
             return true
@@ -163,7 +169,7 @@ public struct ServiceGroup: Sendable, Codable, Equatable, Identifiable {
            systemExecPrefixes.contains(where: { exe.hasPrefix($0) }) {
             return true
         }
-        return tree.root.uid < 500
+        return false
     }
 
     public init(

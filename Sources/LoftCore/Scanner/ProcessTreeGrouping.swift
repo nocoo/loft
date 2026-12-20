@@ -262,19 +262,18 @@ extension BuildContext {
         if tree.root.role == .nonGuiLaunchdJobRoot { return .background }
         if tree.root.role == .launcherHost || tree.root.role == .nonLauncherAppBundle { return .otherPorts }
         if tree.root.uid != currentUID { return .otherPorts }
+        if tree.launchdStateUnknown { return .otherPorts }
+
+        let hasCaddyMatch = tree.listeningSockets.contains { caddyRoutesByPort[$0.port] != nil }
+        let isInteractiveOrigin = tree.origin.kind == .codingAgent || tree.origin.kind == .terminal
+        if (project?.isOwnProject ?? false) || hasCaddyMatch || isInteractiveOrigin {
+            return .dev
+        }
         if let exe = tree.root.executablePath,
            ProcessTreeBuilder.systemPathPrefixes.contains(where: { exe.hasPrefix($0) }) {
             return .otherPorts
         }
-        if tree.launchdStateUnknown { return .otherPorts }
-
-        let hasCaddyMatch = tree.listeningSockets.contains { caddyRoutesByPort[$0.port] != nil }
-        let isDevOrigin = tree.origin.kind == .codingAgent
-            || tree.origin.kind == .terminal
-            || tree.origin.kind == .orphan
-        if (project?.isOwnProject ?? false) || hasCaddyMatch || isDevOrigin {
-            return .dev
-        }
+        if tree.origin.kind == .orphan { return .dev }
         return .otherPorts
     }
 

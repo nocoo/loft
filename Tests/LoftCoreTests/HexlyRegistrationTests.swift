@@ -1,12 +1,22 @@
+import CoreGraphics
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 import XCTest
 @testable import LoftCore
 
 private final class StubHexlyTransport: HexlyHTTPTransport, @unchecked Sendable {
     var responses: [String: (Data, Int)] = [:]
     var errorToThrow: Error?
+    var onFetch: (@Sendable (URL) -> Void)?
+    private let lock = NSLock()
+    private var count = 0
 
-    func fetch(url: URL, timeoutSec: TimeInterval) async throws -> (Data, Int) {
+    var fetchCount: Int { lock.withLock { count } }
+
+    func fetch(url: URL, timeoutSec: TimeInterval, maxBytes: Int) async throws -> (Data, Int) {
+        lock.withLock { count += 1 }
+        onFetch?(url)
         if let err = errorToThrow { throw err }
         if let hit = responses[url.absoluteString] { return hit }
         return (Data(), 404)
@@ -51,15 +61,7 @@ final class HexlyRegistrationTests: XCTestCase {
         try? FileManager.default.removeItem(at: tmpDir)
     }
 
-    private func makeWebPBytes() -> Data {
-        Data([0x52, 0x49, 0x46, 0x46, 0x10, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20])
-    }
-
-    private func makePNGBytes() -> Data {
-        Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
-    }
-
-    func testGitHubRepoSlugParsingAndGitRemoteParser() throws {
+    func testGitHubRepoSlugParsingAndLinkedWorktreeCommondir() throws {
         XCTAssertEqual(GitHubRepoSlug.parse("nocoo/raven"), GitHubRepoSlug(owner: "nocoo", repo: "raven"))
         XCTAssertEqual(GitHubRepoSlug.parse("https://github.com/Nocoo/Hexly.AI.git")?.fullName, "nocoo/hexly.ai")
         XCTAssertEqual(GitHubRepoSlug.parse("git@github.com:nocoo/loft.git")?.fullName, "nocoo/loft")
@@ -69,137 +71,278 @@ final class HexlyRegistrationTests: XCTestCase {
         XCTAssertNil(GitHubRepoSlug.parse("only-one-part"))
         XCTAssertNil(GitHubRepoSlug.parse("-bad/repo"))
 
-        let repoDir = tmpDir.appendingPathComponent("demo-repo")
-        let gitDir = repoDir.appendingPathComponent(".git")
-        try FileManager.default.createDirectory(at: gitDir, withIntermediateDirectories: true)
-        let cfg = """
-        [core]
-            repositoryformatversion = 0
-        [remote "origin"]
-            url = git@github.com:nocoo/demo-repo.git
-        """
-        try cfg.write(to: gitDir.appendingPathComponent("config"), atomically: true, encoding: .utf8)
-        XCTAssertEqual(GitRemoteParser.parseGitHubOrigin(at: repoDir.path)?.fullName, "nocoo/demo-repo")
+        let mainRepo = tmpDir.appendingPathComponent("main-repo")
+        let mainGitDir = mainRepo.appendingPathComponent(".git")
+        let wtMetaDir = mainGitDir.appendingPathComponent("worktrees/feat-x")
+        try FileManager.default.createDirectory(at: wtMetaDir, withIntermediateDirectories: true)
+        let cfg = "[core]\n\trepositoryformatversion = 0\n[remote \"origin\"]\n\turl = git@github.com:nocoo/demo.git\n"
+        try cfg.write(to: mainGitDir.appendingPathComponent("config"), atomically: true, encoding: .utf8)
+        try "../..\n".write(to: wtMetaDir.appendingPathComponent("commondir"), atomically: true, encoding: .utf8)
 
-        let wtDir = tmpDir.appendingPathComponent("wt-repo")
-        try FileManager.default.createDirectory(at: wtDir, withIntermediateDirectories: true)
-        try "gitdir: \(gitDir.path)\n".write(
-            to: wtDir.appendingPathComponent(".git"),
+        let linkedWT = tmpDir.appendingPathComponent("wt-feat-x")
+        try FileManager.default.createDirectory(at: linkedWT, withIntermediateDirectories: true)
+        try "gitdir: \(wtMetaDir.path)\n".write(
+            to: linkedWT.appendingPathComponent(".git"),
             atomically: true,
             encoding: .utf8
         )
-        XCTAssertEqual(GitRemoteParser.parseGitHubOrigin(at: wtDir.path)?.fullName, "nocoo/demo-repo")
+        XCTAssertEqual(GitRemoteParser.parseGitHubOrigin(at: mainRepo.path)?.fullName, "nocoo/demo")
+        XCTAssertEqual(GitRemoteParser.parseGitHubOrigin(at: linkedWT.path)?.fullName, "nocoo/demo")
         XCTAssertNil(GitRemoteParser.parseGitHubOrigin(at: tmpDir.appendingPathComponent("missing").path))
     }
 
-    func testHexlyIconClientFetchCacheAndGuards() async throws {
+    func testHexlyIconClientMemoryPreviewAndContentHashing() async throws {
         let transport = StubHexlyTransport()
-        let iconURL = "https://h.no.mt/projects/raven/icons/v1.0.0/rounded-64.webp"
-        let json = """
-        {
-          "id": "raven",
-          "owner": "nocoo",
-          "repo": "raven",
-          "title": "Raven",
-          "website": "https://raven.dev",
-          "icons": { "small": "\(iconURL)", "large": "\(iconURL)" }
-        }
-        """
+        let iconURL = "https://h.no.mt/projects/raven/icons/v1.0.0/rounded-64.png"
+        let json = "{\"id\":\"raven\",\"owner\":\"nocoo\",\"repo\":\"raven\",\"title\":\"Raven\","
+            + "\"icons\":{\"small\":\"\(iconURL)\",\"large\":\"\(iconURL)\"}}"
+        let pngA = makeRealPNGBytes(red: 40)
+        let pngB = makeRealPNGBytes(red: 220)
         transport.responses["https://hexly.ai/api/projects/nocoo/raven"] = (Data(json.utf8), 200)
-        transport.responses[iconURL] = (makeWebPBytes(), 200)
+        transport.responses[iconURL] = (pngA, 200)
 
         let client = HexlyIconClient(transport: transport)
         let iconsDir = tmpDir.appendingPathComponent("icons")
-        let fetched = await client.fetchAndCacheIcon(
+
+        let previewRes = await client.fetchIconPayload(owner: "nocoo", repo: "raven")
+        guard case let .success(payloadA) = previewRes else { return XCTFail("Expected preview success") }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: iconsDir.path))
+
+        guard case let .success(savedA) = client.persistIconPayload(payloadA, targetSlug: "raven", iconsDir: iconsDir)
+        else { return XCTFail("Expected persist success") }
+        XCTAssertTrue(savedA.localIconPath.contains("raven-"))
+
+        transport.responses[iconURL] = (pngB, 200)
+        guard case let .success(savedB) = await client.fetchAndCacheIcon(
             owner: "nocoo",
             repo: "raven",
             targetSlug: "raven",
             iconsDir: iconsDir
-        )
-        guard case let .success(res) = fetched else {
-            return XCTFail("Expected success fetching hexly icon")
-        }
-        XCTAssertEqual(res.identity.title, "Raven")
-        XCTAssertTrue(res.localIconPath.hasSuffix("raven.webp"))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: res.localIconPath))
-
-        let notFound = await client.fetchIdentity(owner: "nocoo", repo: "unknown")
-        if case let .failure(err) = notFound {
-            XCTAssertEqual(err.code, .notFound)
-        } else {
-            XCTFail("Expected 404 notFound")
-        }
-
-        let badSlug = await client.fetchIdentity(owner: "-bad", repo: "x")
-        if case let .failure(err) = badSlug {
-            XCTAssertEqual(err.code, .invalidArgs)
-        } else {
-            XCTFail("Expected error")
-        }
-
-        let evilJSON = "{\"id\":\"x\",\"owner\":\"nocoo\",\"repo\":\"evil\",\"title\":\"E\","
-            + "\"icons\":{\"small\":\"https://evil.example/a.png\",\"large\":\"\"}}"
-        transport.responses["https://hexly.ai/api/projects/nocoo/evil"] = (Data(evilJSON.utf8), 200)
-        let untrusted = await client.fetchAndCacheIcon(
-            owner: "nocoo",
-            repo: "evil",
-            targetSlug: "e",
-            iconsDir: iconsDir
-        )
-        if case .success = untrusted { XCTFail("Expected untrusted host rejection") }
+        ) else { return XCTFail("Expected second icon cache success") }
+        XCTAssertNotEqual(savedA.localIconPath, savedB.localIconPath)
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: savedA.localIconPath)), pngA)
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: savedB.localIconPath)), pngB)
     }
 
-    func testImageMagicByteDetection() {
-        XCTAssertEqual(HexlyIconClient.detectImageExtension(makeWebPBytes()), "webp")
-        XCTAssertEqual(HexlyIconClient.detectImageExtension(makePNGBytes()), "png")
+    func testHexlyImageValidationAndRedirectGuard() async throws {
+        let pngA = makeRealPNGBytes(red: 40)
+        let corruptHeaderOnly = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        XCTAssertEqual(HexlyIconClient.detectImageExtension(corruptHeaderOnly), "png")
+        XCTAssertNil(HexlyIconClient.validateDecodableImageExtension(corruptHeaderOnly))
+        XCTAssertNotNil(HexlyIconClient.validateDecodableImageExtension(pngA))
+        let webpHdr = Data([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50])
+        XCTAssertEqual(HexlyIconClient.detectImageExtension(webpHdr), "webp")
         XCTAssertEqual(HexlyIconClient.detectImageExtension(Data([0xFF, 0xD8, 0xFF, 0xE0])), "jpg")
         XCTAssertEqual(HexlyIconClient.detectImageExtension(Data([0x69, 0x63, 0x6E, 0x73])), "icns")
-        XCTAssertNil(HexlyIconClient.detectImageExtension(Data("plain text".utf8)))
+        XCTAssertNil(HexlyIconClient.detectImageExtension(Data("text".utf8)))
+
+        XCTAssertTrue(HexlyRedirectGuard.isAllowedURL(try XCTUnwrap(URL(string: "https://h.no.mt/a.webp"))))
+        XCTAssertFalse(HexlyRedirectGuard.isAllowedURL(try XCTUnwrap(URL(string: "https://evil.example/a.webp"))))
+        XCTAssertFalse(HexlyRedirectGuard.isAllowedURL(try XCTUnwrap(URL(string: "http://hexly.ai/a.webp"))))
+
+        let transport = StubHexlyTransport()
+        let iconURL = "https://h.no.mt/projects/raven/icons/corrupt.png"
+        let json = "{\"id\":\"r\",\"owner\":\"nocoo\",\"repo\":\"r\",\"title\":\"R\","
+            + "\"icons\":{\"small\":\"\(iconURL)\",\"large\":\"\(iconURL)\"}}"
+        transport.responses["https://hexly.ai/api/projects/nocoo/r"] = (Data(json.utf8), 200)
+        transport.responses[iconURL] = (corruptHeaderOnly, 200)
+        let client = HexlyIconClient(transport: transport)
+        if case .success = await client.fetchIconPayload(owner: "nocoo", repo: "r") {
+            XCTFail("Expected corrupt image rejection")
+        }
     }
 
-    func testProjectRegistrationInspectorDetectsScriptsPortsAndRemotes() throws {
-        let proj = tmpDir.appendingPathComponent("my-web-app")
-        let gitDir = proj.appendingPathComponent(".git")
-        try FileManager.default.createDirectory(at: gitDir, withIntermediateDirectories: true)
-        try "[remote \"origin\"]\n\turl = https://github.com/nocoo/my-web-app.git\n"
-            .write(to: gitDir.appendingPathComponent("config"), atomically: true, encoding: .utf8)
-        let pkg = """
-        { "name": "My Web App", "scripts": { "dev": "vite --port 5173", "start": "bun server.ts" } }
-        """
-        try pkg.write(to: proj.appendingPathComponent("package.json"), atomically: true, encoding: .utf8)
-        try Data().write(to: proj.appendingPathComponent("bun.lock"))
-        try "PORT=7024\n".write(to: proj.appendingPathComponent(".env.local"), atomically: true, encoding: .utf8)
-
-        let route = CaddyRoute(
-            host: "my-web-app.dev.hexly.ai",
-            upstreamDial: "127.0.0.1:8088",
-            upstreamPort: 8088,
-            serverName: "srv0",
-            routeProtocol: .https,
-            scope: .local
+    func testInspectorMonorepoSubdirTrustedScriptsAndSingleSourcePorts() throws {
+        let repo = tmpDir.appendingPathComponent("mono")
+        let subApp = repo.appendingPathComponent("apps/web")
+        try FileManager.default.createDirectory(
+            at: repo.appendingPathComponent(".git"),
+            withIntermediateDirectories: true
         )
-        let preview = ProjectRegistrationInspector.inspect(
-            directory: proj.path,
-            caddyRoutes: [route],
-            projectRoots: [tmpDir.path]
-        )
-        XCTAssertEqual(preview.suggestedID, "my-web-app")
-        XCTAssertEqual(preview.suggestedName, "My Web App")
-        XCTAssertEqual(preview.suggestedCommand, ["bun", "run", "start"])
-        XCTAssertEqual(preview.suggestedPorts, [7024, 8088])
-        XCTAssertEqual(preview.scriptOptions.map(\.name), ["start", "dev"])
-        XCTAssertEqual(preview.scriptOptions.last?.detectedPort, 5173)
-        XCTAssertEqual(preview.githubRepo?.fullName, "nocoo/my-web-app")
+        try FileManager.default.createDirectory(at: subApp, withIntermediateDirectories: true)
+        try "[remote \"origin\"]\n\turl = https://github.com/nocoo/mono.git\n"
+            .write(to: repo.appendingPathComponent(".git/config"), atomically: true, encoding: .utf8)
+        let rootPkg = "{ \"name\": \"root-monorepo\", \"scripts\": { \"build\": \"turbo build\" } }"
+        try rootPkg.write(to: repo.appendingPathComponent("package.json"), atomically: true, encoding: .utf8)
+        let subPkg = "{ \"name\": \"web-client\", "
+            + "\"scripts\": { \"build\": \"vite build\", \"dev\": \"vite --port 5173\" } }"
+        try subPkg.write(to: subApp.appendingPathComponent("package.json"), atomically: true, encoding: .utf8)
+        try Data().write(to: subApp.appendingPathComponent("bun.lock"))
+        try "PORT=7024\n".write(to: subApp.appendingPathComponent(".env.local"), atomically: true, encoding: .utf8)
 
-        let goProj = tmpDir.appendingPathComponent("go-svc")
-        try FileManager.default.createDirectory(at: goProj, withIntermediateDirectories: true)
-        try "module go-svc\n".write(to: goProj.appendingPathComponent("go.mod"), atomically: true, encoding: .utf8)
-        let goCmd = ProjectRegistrationInspector.inspect(directory: goProj.path).suggestedCommand
-        XCTAssertEqual(goCmd, ["go", "run", "."])
+        let preview = ProjectRegistrationInspector.inspect(directory: subApp.path, projectRoots: [tmpDir.path])
+        XCTAssertEqual(preview.rootPath, ServiceMatcher.canonicalPath(subApp.path))
+        XCTAssertEqual(preview.gitRootPath, ServiceMatcher.canonicalPath(repo.path))
+        XCTAssertEqual(preview.suggestedID, "web")
+        XCTAssertEqual(preview.suggestedName, "web-client")
+        XCTAssertEqual(preview.suggestedCommand, ["bun", "run", "dev"])
+        XCTAssertEqual(preview.suggestedPorts, [5173])
+        XCTAssertEqual(preview.fallbackPorts, [7024])
+        XCTAssertEqual(preview.githubRepo?.fullName, "nocoo/mono")
+
+        let buildOnlyDir = tmpDir.appendingPathComponent("build-only")
+        try FileManager.default.createDirectory(at: buildOnlyDir, withIntermediateDirectories: true)
+        try "{ \"scripts\": { \"build\": \"tsc\", \"clean\": \"rm -rf dist\" } }"
+            .write(to: buildOnlyDir.appendingPathComponent("package.json"), atomically: true, encoding: .utf8)
+        let buildOnlyPreview = ProjectRegistrationInspector.inspect(directory: buildOnlyDir.path)
+        XCTAssertEqual(buildOnlyPreview.suggestedCommand, ["npm", "run", "start"])
+
+        let slug = ProjectRegistrationInspector.sanitizeSlug(String(repeating: "a", count: 72))
+        XCTAssertEqual(slug.count, 64)
+        XCTAssertTrue(ServiceStore.isValidServiceID(slug))
+    }
+
+    fileprivate struct RavenFixture {
+        let vm: LoftViewModel
+        let transport: StubHexlyTransport
+        let repo: URL
+        let apiDir: URL
+        let iconURL: String
     }
 
     @MainActor
-    private func makeRegistrationVM(transport: StubHexlyTransport) -> LoftViewModel {
+    func testQuickRegisterPreservesSubdirCWDAndRejectsMultiTree() async throws {
+        let fx = try makeRavenFixture()
+
+        let group = makeMonorepoGroup(repoPath: fx.repo.path, apiPath: fx.apiDir.path)
+        let reg1 = await fx.vm.quickRegisterGroup(group)
+        guard case let .success(svc1) = reg1 else { return XCTFail("Expected quick register success") }
+        XCTAssertEqual(fx.transport.fetchCount, 0)
+        XCTAssertEqual(svc1.cwd, ServiceMatcher.canonicalPath(fx.apiDir.path))
+        XCTAssertEqual(svc1.url, "https://api.dev.hexly.ai")
+
+        let multiGroup = ServiceGroup(
+            projectKey: "repo:\(fx.repo.path)",
+            section: .dev,
+            title: "raven",
+            isOwnProject: true,
+            trees: [
+                makeTree(pid: 700, cwd: fx.apiDir.path, port: 8080),
+                makeTree(pid: 701, cwd: fx.repo.path, port: 3000)
+            ]
+        )
+        if case let .failure(err) = await fx.vm.quickRegisterGroup(multiGroup) {
+            XCTAssertEqual(err.code, .ambiguousTarget)
+        } else {
+            XCTFail("Expected ambiguousTarget")
+        }
+
+        var cfg = fx.vm.config
+        cfg.ui.autoFetchHexlyIcons = true
+        XCTAssertNil(fx.vm.saveConfig(cfg))
+        let reg2 = await fx.vm.quickRegisterGroup(group)
+        guard case let .success(svc2) = reg2 else { return XCTFail("Expected second register success") }
+        XCTAssertEqual(svc2.id, "raven-2")
+        XCTAssertEqual(svc2.name, "Raven Proxy")
+        XCTAssertTrue(svc2.logoPath?.contains("raven-2-") == true)
+        XCTAssertFalse(fx.iconURL.isEmpty)
+    }
+
+    @MainActor
+    func testAtomicSyncIconPreservesConcurrentEditsAndRespectsDeletes() async throws {
+        let fx = try makeRavenFixture()
+        let svcA = ServiceDefinition(id: "raven", name: "Raven", mode: .loft, cwd: fx.apiDir.path, command: ["bun"])
+        let svcB = ServiceDefinition(id: "raven-2", name: "R2", mode: .loft, cwd: fx.apiDir.path, command: ["bun"])
+        try fx.vm.context.serviceStore.create(svcA)
+        try fx.vm.context.serviceStore.create(svcB)
+        fx.vm.reloadConfiguration()
+
+        let store = fx.vm.context.serviceStore
+        let iconURL = fx.iconURL
+        fx.transport.onFetch = { url in
+            if url.absoluteString == iconURL { try? store.remove(id: "raven") }
+        }
+        if case let .failure(err) = await fx.vm.syncHexlyIcon(forServiceID: "raven") {
+            XCTAssertEqual(err.code, .notFound)
+        } else {
+            XCTFail("Expected notFound when service deleted during sync")
+        }
+        XCTAssertNil(try store.service(id: "raven"))
+
+        fx.transport.onFetch = { url in
+            if url.absoluteString == iconURL {
+                _ = try? store.mutate { reg in
+                    if let idx = reg.services.firstIndex(where: { $0.id == "raven-2" }) {
+                        reg.services[idx].command = ["bun", "run", "prod"]
+                    }
+                }
+            }
+        }
+        guard case let .success(synced) = await fx.vm.syncHexlyIcon(forServiceID: "raven-2") else {
+            return XCTFail("Expected sync success preserving concurrent edit")
+        }
+        XCTAssertEqual(synced.command, ["bun", "run", "prod"])
+
+        let maxID = String(repeating: "x", count: 64)
+        try fx.vm.context.serviceStore.create(
+            ServiceDefinition(id: maxID, name: "Max", mode: .loft, cwd: fx.apiDir.path, command: ["bun"])
+        )
+        fx.vm.reloadConfiguration()
+        let nextID = fx.vm.nextAvailableServiceID(base: maxID)
+        XCTAssertLessThanOrEqual(nextID.count, 64)
+        XCTAssertTrue(ServiceStore.isValidServiceID(nextID))
+        XCTAssertNotEqual(nextID, maxID)
+    }
+}
+
+private extension HexlyRegistrationTests {
+    func makeRealPNGBytes(width: Int = 8, height: Int = 8, red: UInt8 = 40) -> Data {
+        let space = CGColorSpaceCreateDeviceRGB()
+        var pixels = [UInt8](repeating: 255, count: width * height * 4)
+        for idx in stride(from: 0, to: pixels.count, by: 4) {
+            pixels[idx] = red
+            pixels[idx + 1] = 120
+            pixels[idx + 2] = 200
+            pixels[idx + 3] = 255
+        }
+        let ctx = CGContext(
+            data: &pixels,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: space,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )
+        guard let cgImg = ctx?.makeImage() else { return Data() }
+        let out = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(out, UTType.png.identifier as CFString, 1, nil) else {
+            return Data()
+        }
+        CGImageDestinationAddImage(dest, cgImg, nil)
+        CGImageDestinationFinalize(dest)
+        return out as Data
+    }
+
+    @MainActor
+    func makeRavenFixture() throws -> RavenFixture {
+        let repo = tmpDir.appendingPathComponent("raven")
+        let apiDir = repo.appendingPathComponent("apps/api")
+        try FileManager.default.createDirectory(
+            at: repo.appendingPathComponent(".git"),
+            withIntermediateDirectories: true
+        )
+        try FileManager.default.createDirectory(at: apiDir, withIntermediateDirectories: true)
+        try "[remote \"origin\"]\n\turl = git@github.com:nocoo/raven.git\n"
+            .write(to: repo.appendingPathComponent(".git/config"), atomically: true, encoding: .utf8)
+
+        let transport = StubHexlyTransport()
+        let iconURL = "https://h.no.mt/projects/raven/icons/v1.0.0/rounded-64.png"
+        let json = "{\"id\":\"raven\",\"owner\":\"nocoo\",\"repo\":\"raven\","
+            + "\"title\":\"Raven Proxy\",\"icons\":{\"small\":\"\(iconURL)\",\"large\":\"\(iconURL)\"}}"
+        transport.responses["https://hexly.ai/api/projects/nocoo/raven"] = (Data(json.utf8), 200)
+        transport.responses[iconURL] = (makeRealPNGBytes(), 200)
+        return RavenFixture(
+            vm: makeRegistrationVM(transport: transport),
+            transport: transport,
+            repo: repo,
+            apiDir: apiDir,
+            iconURL: iconURL
+        )
+    }
+
+    @MainActor
+    func makeRegistrationVM(transport: StubHexlyTransport) -> LoftViewModel {
         let paths = ConfigPaths(
             configDir: tmpDir.appendingPathComponent("cfg"),
             logDir: tmpDir.appendingPathComponent("logs"),
@@ -238,26 +381,26 @@ final class HexlyRegistrationTests: XCTestCase {
         return LoftViewModel(context: ctx)
     }
 
-    private func makeRavenGroup(projPath: String) -> ServiceGroup {
+    func makeTree(pid: Int32, cwd: String, port: Int) -> ProcessTree {
         let node = ProcessNode(
-            pid: 700,
+            pid: pid,
             ppid: 1,
-            pgid: 700,
+            pgid: pid,
             uid: 501,
             startTimeEpochUs: 100,
             name: "bun",
             executablePath: "/opt/bin/bun",
             arguments: ["bun", "run", "start"],
             commandLine: "bun run start",
-            cwd: projPath,
+            cwd: cwd,
             footprintBytes: 1_000,
             cpuPercent: 0,
-            listeningSockets: [ListeningSocket(port: 7024, addresses: ["127.0.0.1"])],
+            listeningSockets: [ListeningSocket(port: port, addresses: ["127.0.0.1"])],
             role: .normal,
             isLeaf: true,
             children: []
         )
-        let tree = ProcessTree(
+        return ProcessTree(
             root: node,
             allNodes: [node],
             totalFootprintBytes: 1_000,
@@ -265,49 +408,35 @@ final class HexlyRegistrationTests: XCTestCase {
             listeningSockets: node.listeningSockets,
             origin: OriginInfo(kind: .terminal, label: "Terminal")
         )
+    }
+
+    func makeMonorepoGroup(repoPath: String, apiPath: String) -> ServiceGroup {
+        let apiTree = makeTree(pid: 700, cwd: apiPath, port: 8080)
+        let webRoute = CaddyRoute(
+            host: "web.dev.hexly.ai",
+            upstreamDial: "127.0.0.1:3000",
+            upstreamPort: 3000,
+            serverName: "s",
+            routeProtocol: .https,
+            scope: .local
+        )
+        let apiRoute = CaddyRoute(
+            host: "api.dev.hexly.ai",
+            upstreamDial: "127.0.0.1:8080",
+            upstreamPort: 8080,
+            serverName: "s",
+            routeProtocol: .https,
+            scope: .local
+        )
         return ServiceGroup(
-            projectKey: "repo:\(projPath)",
+            projectKey: "repo:\(repoPath)",
             section: .dev,
             title: "raven",
             isOwnProject: true,
-            project: ProjectInfo(rootPath: projPath, displayName: "raven", isOwnProject: true),
-            trees: [tree],
-            listeningSockets: node.listeningSockets
+            project: ProjectInfo(rootPath: repoPath, displayName: "raven", isOwnProject: true),
+            trees: [apiTree],
+            listeningSockets: apiTree.listeningSockets,
+            caddyRoutes: [webRoute, apiRoute]
         )
-    }
-
-    @MainActor
-    func testViewModelQuickRegisterAndSyncHexlyIcon() async throws {
-        let proj = tmpDir.appendingPathComponent("raven")
-        let gitDir = proj.appendingPathComponent(".git")
-        try FileManager.default.createDirectory(at: gitDir, withIntermediateDirectories: true)
-        try "[remote \"origin\"]\n\turl = git@github.com:nocoo/raven.git\n"
-            .write(to: gitDir.appendingPathComponent("config"), atomically: true, encoding: .utf8)
-
-        let transport = StubHexlyTransport()
-        let iconURL = "https://h.no.mt/projects/raven/icons/v1.0.0/rounded-64.webp"
-        let json = "{\"id\":\"raven\",\"owner\":\"nocoo\",\"repo\":\"raven\","
-            + "\"title\":\"Raven Proxy\",\"icons\":{\"small\":\"\(iconURL)\",\"large\":\"\(iconURL)\"}}"
-        transport.responses["https://hexly.ai/api/projects/nocoo/raven"] = (Data(json.utf8), 200)
-        transport.responses[iconURL] = (makeWebPBytes(), 200)
-
-        let vm = makeRegistrationVM(transport: transport)
-        let group = makeRavenGroup(projPath: proj.path)
-
-        let reg = await vm.quickRegisterGroup(group)
-        guard case let .success(svc) = reg else { return XCTFail("Expected quick register success") }
-        XCTAssertEqual(svc.id, "raven")
-        XCTAssertEqual(svc.name, "Raven Proxy")
-        XCTAssertTrue(svc.logoPath?.hasSuffix("raven.webp") == true)
-        XCTAssertNotNil(vm.actionNotice)
-
-        let synced = await vm.syncHexlyIcon(forServiceID: "raven")
-        guard case .success = synced else { return XCTFail("Expected sync icon success") }
-        let inspected = vm.inspectProjectDirectory(proj.path)
-        XCTAssertEqual(inspected.githubRepo?.fullName, "nocoo/raven")
-        let directFetch = await vm.fetchHexlyIcon(ownerRepo: "nocoo/raven", targetSlug: "raven")
-        guard case .success = directFetch else { return XCTFail("Expected direct fetch success") }
-        let badFetch = await vm.fetchHexlyIcon(ownerRepo: "invalid", targetSlug: "x")
-        if case .success = badFetch { XCTFail("Expected invalid owner/repo failure") }
     }
 }

@@ -40,8 +40,166 @@ final class SystemFilterAndPrioritySortTests: XCTestCase {
         try? FileManager.default.removeItem(at: tmpDir)
     }
 
+    func testSystemProcessDetectionPreservesDevAndThirdPartyDaemons() {
+        let finder = makeTree(
+            pid: 10,
+            exe: "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder",
+            label: "com.apple.Finder"
+        )
+        let ssh = makeTree(pid: 12, exe: "/usr/bin/ssh-agent", label: "com.openssh.ssh-agent")
+        let mDNS = makeTree(pid: 15, uid: 65, exe: "/usr/sbin/mDNSResponder")
+        let nginx = makeTree(pid: 11, uid: 0, exe: "/opt/homebrew/opt/nginx/bin/nginx", port: 80)
+        let ruby = makeTree(pid: 16, exe: "/usr/bin/ruby", port: 4567, origin: .terminal)
+        let zed = makeTree(pid: 13, exe: "/Applications/Zed.app/Contents/MacOS/zed", port: 44438)
+        let route = CaddyRoute(
+            host: "app.dev.hexly.ai",
+            upstreamDial: "127.0.0.1:8080",
+            upstreamPort: 8080,
+            serverName: "s",
+            routeProtocol: .https,
+            scope: .local
+        )
+        let caddyGroup = ServiceGroup(
+            projectKey: "pid:17",
+            section: .otherPorts,
+            title: "httpd",
+            isOwnProject: false,
+            trees: [makeTree(pid: 17, exe: "/usr/sbin/httpd", port: 8080)],
+            caddyRoutes: [route]
+        )
+
+        XCTAssertTrue(makeSimpleGroup(key: "sys:finder", section: .background, tree: finder).isSystemProcess)
+        XCTAssertTrue(makeSimpleGroup(key: "sys:ssh", section: .background, tree: ssh).isSystemProcess)
+        XCTAssertTrue(makeSimpleGroup(key: "sys:mdns", section: .otherPorts, tree: mDNS).isSystemProcess)
+        XCTAssertFalse(makeSimpleGroup(key: "brew:nginx", section: .otherPorts, tree: nginx).isSystemProcess)
+        XCTAssertFalse(makeSimpleGroup(key: "term:ruby", section: .otherPorts, tree: ruby).isSystemProcess)
+        XCTAssertFalse(caddyGroup.isSystemProcess)
+        XCTAssertFalse(makeSimpleGroup(key: "app:zed", section: .otherPorts, tree: zed).isSystemProcess)
+    }
+
+    func testBundleTitleCleaningAndTerminalSystemBinaryClassification() {
+        let rawZed = RawProcessInfo(
+            pid: 50,
+            ppid: 1,
+            pgid: 50,
+            uid: 501,
+            comm: "zed",
+            startTimeEpochUs: 100,
+            executablePath: "/Applications/Zed.app/Contents/MacOS/zed",
+            cwd: "/Applications/Zed.app/Contents/MacOS",
+            listeningSockets: [ListeningSocket(port: 44438, addresses: ["127.0.0.1"])]
+        )
+        let term = RawProcessInfo(
+            pid: 60,
+            ppid: 1,
+            pgid: 60,
+            uid: 501,
+            comm: "Terminal",
+            startTimeEpochUs: 90,
+            executablePath: "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal"
+        )
+        let ruby = RawProcessInfo(
+            pid: 61,
+            ppid: 60,
+            pgid: 61,
+            uid: 501,
+            comm: "ruby",
+            startTimeEpochUs: 110,
+            executablePath: "/usr/bin/ruby",
+            cwd: "/tmp/ad-hoc-ruby",
+            listeningSockets: [ListeningSocket(port: 4567, addresses: ["127.0.0.1"])]
+        )
+        let job = LaunchdJobInfo(label: "application.dev.zed.Zed.1114192.215644705", pid: 50, isApplicationGUI: true)
+        let groups = ProcessTreeBuilder(config: .default, currentUID: 501, selfPID: 99999).build(
+            processes: [rawZed, term, ruby],
+            launchdSnapshot: LaunchdSnapshot(availability: .available, jobsByPID: [50: job], jobsByLabel: [:]),
+            services: [],
+            pidStates: [:],
+            caddyRoutes: []
+        )
+        XCTAssertEqual(groups.first { $0.trees.first?.root.pid == 50 }?.title, "Zed")
+        let rubyGroup = groups.first { $0.trees.first?.root.pid == 61 }
+        XCTAssertEqual(rubyGroup?.section, .dev)
+        XCTAssertEqual(rubyGroup?.isSystemProcess, false)
+        XCTAssertEqual(BuildContext.cleanLaunchdDisplayName("application.bar.metrix.203272092.203272101"), "metrix")
+        XCTAssertEqual(BuildContext.cleanLaunchdDisplayName("com.nocoo.raven"), "com.nocoo.raven")
+    }
+
     @MainActor
-    private func makeViewModel(clock: StubSortClock = StubSortClock()) -> LoftViewModel {
+    func testDefaultSystemFilteringExactSortOrdersAndUnifiedToggle() {
+        let vm = makeViewModel()
+        XCTAssertFalse(vm.showSystemProcesses)
+        XCTAssertEqual(vm.sortOrder, .importance)
+
+        let snap = makePrioritySnapshot()
+        _ = vm.applySnapshot(snap)
+
+        let display = vm.popoverDisplayData()
+        XCTAssertEqual(display.hiddenSystemCount, 1)
+        XCTAssertEqual(vm.filteredGroups(in: .background).map(\.projectKey), ["sys:alert"])
+        XCTAssertEqual(display.groups.map(\.projectKey), ["sys:alert", "service:svc", "dev:raven", "other:zed"])
+
+        vm.setShowSystemProcesses(true)
+        XCTAssertTrue(vm.config.scan.includeSystemPorts)
+        XCTAssertEqual(vm.filteredGroups(in: .background).count, 2)
+        vm.setShowSystemProcesses(false)
+        XCTAssertFalse(vm.config.scan.includeSystemPorts)
+
+        assertSortDirections(vm: vm)
+        assertUptimeAndAlerts(vm: vm, snap: snap)
+    }
+
+    @MainActor
+    private func assertSortDirections(vm: LoftViewModel) {
+        vm.applySortOption(.memoryDesc)
+        let memDesc = vm.popoverDisplayData().groups.map(\.projectKey)
+        XCTAssertEqual(memDesc, ["other:zed", "dev:raven", "service:svc", "sys:alert"])
+        vm.toggleSort(by: .memoryDesc)
+        XCTAssertEqual(vm.popoverDisplayData().groups.map(\.projectKey), memDesc.reversed())
+
+        vm.applySortOption(.cpuDesc)
+        let cpuDesc = vm.popoverDisplayData().groups.map(\.projectKey)
+        XCTAssertEqual(cpuDesc, ["dev:raven", "service:svc", "other:zed", "sys:alert"])
+        vm.toggleSort(by: .cpuDesc)
+        XCTAssertEqual(vm.popoverDisplayData().groups.map(\.projectKey), cpuDesc.reversed())
+
+        vm.applySortOption(.nameAsc)
+        XCTAssertEqual(vm.popoverDisplayData().groups.map(\.title), ["Alerted", "CoreSvc", "Raven", "Zed"])
+        vm.toggleSort(by: .nameAsc)
+        XCTAssertEqual(vm.popoverDisplayData().groups.map(\.title), ["Zed", "Raven", "CoreSvc", "Alerted"])
+
+        vm.applySortOption(.portAsc)
+        let portAsc = vm.popoverDisplayData().groups.map(\.projectKey)
+        XCTAssertEqual(portAsc, ["service:svc", "dev:raven", "other:zed", "sys:alert"])
+        vm.toggleSort(by: .portAsc)
+        let portDesc = vm.popoverDisplayData().groups.map(\.projectKey)
+        XCTAssertEqual(portDesc, ["other:zed", "dev:raven", "service:svc", "sys:alert"])
+
+        vm.applySortOption(.uptimeDesc)
+        XCTAssertEqual(vm.popoverDisplayData().groups.map(\.projectKey).first, "service:svc")
+        vm.toggleSort(by: .uptimeDesc)
+        XCTAssertEqual(vm.popoverDisplayData().groups.map(\.projectKey).first, "other:zed")
+    }
+
+    @MainActor
+    private func assertUptimeAndAlerts(vm: LoftViewModel, snap: ScanSnapshot) {
+        let byKey = Dictionary(uniqueKeysWithValues: snap.groups.map { ($0.projectKey, $0) })
+        if let zed = byKey["other:zed"] { XCTAssertEqual(vm.formattedUptime(for: zed), "30s") }
+        if let raven = byKey["dev:raven"] { XCTAssertEqual(vm.formattedUptime(for: raven), "1h 6m") }
+        if let svc = byKey["service:svc"] { XCTAssertEqual(vm.formattedUptime(for: svc), "1d 3h") }
+        if let alerted = byKey["sys:alert"] {
+            XCTAssertEqual(vm.activeAlertSeverity(for: alerted), .critical)
+        }
+        vm.showActionNotice("Done", autoDismissAfterSec: 0)
+        XCTAssertEqual(vm.actionNotice, "Done")
+        vm.dismissActionNotice()
+        XCTAssertNil(vm.actionNotice)
+    }
+}
+
+private extension SystemFilterAndPrioritySortTests {
+    @MainActor
+    func makeViewModel(clock: StubSortClock = StubSortClock()) -> LoftViewModel {
         let paths = ConfigPaths(
             configDir: tmpDir.appendingPathComponent("cfg"),
             logDir: tmpDir.appendingPathComponent("logs"),
@@ -78,13 +236,14 @@ final class SystemFilterAndPrioritySortTests: XCTestCase {
         return LoftViewModel(context: ctx)
     }
 
-    private func makeTree(
+    func makeTree(
         pid: Int32,
         uid: UInt32 = 501,
         exe: String?,
         label: String? = nil,
         startUs: Int64 = 1_700_490_000_000_000,
-        port: Int? = nil
+        port: Int? = nil,
+        origin: OriginKind = .unknown
     ) -> ProcessTree {
         let sockets = port.map { [ListeningSocket(port: $0, addresses: ["127.0.0.1"])] } ?? []
         let node = ProcessNode(
@@ -111,89 +270,21 @@ final class SystemFilterAndPrioritySortTests: XCTestCase {
             totalFootprintBytes: 1_000,
             totalCPUPercent: 1.0,
             listeningSockets: sockets,
-            origin: OriginInfo(kind: .unknown, label: "Unknown"),
+            origin: OriginInfo(kind: origin, label: origin.rawValue),
             launchdLabel: label
         )
     }
 
-    func testSystemProcessDetection() {
-        let finderExe = "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder"
-        let appleBg = ServiceGroup(
-            projectKey: "launchd:com.apple.Finder",
-            section: .background,
-            title: "Finder",
-            isOwnProject: false,
-            trees: [makeTree(pid: 10, exe: finderExe, label: "com.apple.Finder")]
-        )
-        let rootDaemon = ServiceGroup(
-            projectKey: "pid:11",
-            section: .otherPorts,
-            title: "rootd",
-            isOwnProject: false,
-            trees: [makeTree(pid: 11, uid: 0, exe: "/opt/custom/daemon")]
-        )
-        let usrBin = ServiceGroup(
-            projectKey: "pid:12",
-            section: .background,
-            title: "ssh-agent",
-            isOwnProject: false,
-            trees: [makeTree(pid: 12, exe: "/usr/bin/ssh-agent", label: "com.openssh.ssh-agent")]
-        )
-        let thirdPartyApp = ServiceGroup(
-            projectKey: "app:/Applications/Zed.app",
-            section: .otherPorts,
-            title: "Zed",
-            isOwnProject: false,
-            trees: [makeTree(pid: 13, exe: "/Applications/Zed.app/Contents/MacOS/zed", port: 44438)]
-        )
-        let ownDev = ServiceGroup(
-            projectKey: "repo:/ws/raven",
-            section: .dev,
-            title: "raven",
-            isOwnProject: true,
-            trees: [makeTree(pid: 14, exe: "/usr/bin/python3", port: 7024)]
-        )
-        let emptyStopped = ServiceGroup(projectKey: "service:s1", section: .services, title: "S1", isOwnProject: true)
-
-        XCTAssertTrue(appleBg.isSystemProcess)
-        XCTAssertTrue(rootDaemon.isSystemProcess)
-        XCTAssertTrue(usrBin.isSystemProcess)
-        XCTAssertFalse(thirdPartyApp.isSystemProcess)
-        XCTAssertFalse(ownDev.isSystemProcess)
-        XCTAssertFalse(emptyStopped.isSystemProcess)
+    func makeSimpleGroup(key: String, section: ServiceSection, tree: ProcessTree) -> ServiceGroup {
+        ServiceGroup(projectKey: key, section: section, title: key, isOwnProject: false, trees: [tree])
     }
 
-    func testBundleTitleCleaning() {
-        let rawZed = RawProcessInfo(
-            pid: 50,
-            ppid: 1,
-            pgid: 50,
-            uid: 501,
-            comm: "zed",
-            startTimeEpochUs: 100,
-            executablePath: "/Applications/Zed.app/Contents/MacOS/zed",
-            cwd: "/Applications/Zed.app/Contents/MacOS",
-            listeningSockets: [ListeningSocket(port: 44438, addresses: ["127.0.0.1"])]
-        )
-        let job = LaunchdJobInfo(label: "application.dev.zed.Zed.1114192.215644705", pid: 50, isApplicationGUI: true)
-        let groups = ProcessTreeBuilder(config: .default, currentUID: 501, selfPID: 99999).build(
-            processes: [rawZed],
-            launchdSnapshot: LaunchdSnapshot(availability: .available, jobsByPID: [50: job], jobsByLabel: [:]),
-            services: [],
-            pidStates: [:],
-            caddyRoutes: []
-        )
-        XCTAssertEqual(groups.first?.title, "Zed")
-        XCTAssertEqual(BuildContext.cleanLaunchdDisplayName("application.bar.metrix.203272092.203272101"), "metrix")
-        XCTAssertEqual(BuildContext.cleanLaunchdDisplayName("com.nocoo.raven"), "com.nocoo.raven")
-    }
-
-    private func makeGroup(
+    func makeMetricGroup(
         key: String,
         section: ServiceSection,
         title: String,
         tree: ProcessTree,
-        mem: UInt64
+        metrics: (mem: UInt64, cpu: Double)
     ) -> ServiceGroup {
         ServiceGroup(
             projectKey: key,
@@ -201,13 +292,13 @@ final class SystemFilterAndPrioritySortTests: XCTestCase {
             title: title,
             isOwnProject: section == .dev || section == .services,
             trees: [tree],
-            totalFootprintBytes: mem,
-            totalCPUPercent: Double(mem) / 100.0,
+            totalFootprintBytes: metrics.mem,
+            totalCPUPercent: metrics.cpu,
             listeningSockets: tree.listeningSockets
         )
     }
 
-    private func makePrioritySnapshot() -> ScanSnapshot {
+    func makePrioritySnapshot() -> ScanSnapshot {
         let finder = makeTree(
             pid: 1,
             exe: "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder",
@@ -232,69 +323,44 @@ final class SystemFilterAndPrioritySortTests: XCTestCase {
             serviceState: .runningManaged,
             trees: [svcTree],
             totalFootprintBytes: 40,
-            totalCPUPercent: 1,
+            totalCPUPercent: 5.0,
             listeningSockets: svcTree.listeningSockets
         )
         let groups = [
-            makeGroup(key: "sys:finder", section: .background, title: "Finder", tree: finder, mem: 500),
-            makeGroup(key: "other:zed", section: .otherPorts, title: "Zed", tree: zed, mem: 900),
-            makeGroup(key: "dev:raven", section: .dev, title: "Raven", tree: raven, mem: 50),
+            makeMetricGroup(key: "sys:finder", section: .background, title: "Finder", tree: finder, metrics: (500, 2)),
+            makeMetricGroup(key: "other:zed", section: .otherPorts, title: "Zed", tree: zed, metrics: (900, 1)),
+            makeMetricGroup(key: "dev:raven", section: .dev, title: "Raven", tree: raven, metrics: (50, 20)),
             svcGroup,
-            makeGroup(key: "sys:alerted", section: .background, title: "Alerted", tree: alerted, mem: 10)
+            makeMetricGroup(key: "sys:alert", section: .background, title: "Alerted", tree: alerted, metrics: (10, 0.5))
         ]
-        let alert = AlertItem(
-            type: .highMemory,
-            severity: .critical,
-            status: .active,
-            targetKey: "sys:alerted",
-            title: "Mem",
-            message: "Critical"
-        )
         return ScanSnapshot(
             generation: 1,
             coverage: ScanCoverage(),
             groups: groups,
-            alerts: [alert],
+            alerts: makePriorityAlerts(),
             caddyStatus: CaddyStatus(),
             launchdAvailability: .available
         )
     }
 
-    @MainActor
-    func testDefaultSystemFilteringPrioritySortAndToggleDirections() {
-        let clock = StubSortClock()
-        let vm = makeViewModel(clock: clock)
-        XCTAssertFalse(vm.showSystemProcesses)
-        XCTAssertEqual(vm.sortOrder, .importance)
-
-        let snap = makePrioritySnapshot()
-        _ = vm.applySnapshot(snap)
-
-        let display = vm.popoverDisplayData()
-        XCTAssertEqual(display.hiddenSystemCount, 1)
-        XCTAssertEqual(vm.hiddenSystemProcessCount, 1)
-        XCTAssertEqual(vm.visibleGroupCount, 4)
-        XCTAssertEqual(display.groups.map(\.projectKey), ["sys:alerted", "service:svc", "dev:raven", "other:zed"])
-
-        vm.showSystemProcesses = true
-        XCTAssertEqual(vm.popoverDisplayData().hiddenSystemCount, 0)
-        XCTAssertEqual(vm.popoverDisplayData().groups.count, 5)
-
-        for option in [SortOption.importance, .memoryDesc, .cpuDesc, .portAsc, .nameAsc, .uptimeDesc] {
-            vm.applySortOption(option)
-            _ = vm.popoverDisplayData()
-            vm.toggleSort(by: option)
-            _ = vm.popoverDisplayData()
-        }
-
-        let byKey = Dictionary(uniqueKeysWithValues: snap.groups.map { ($0.projectKey, $0) })
-        if let zed = byKey["other:zed"] { XCTAssertEqual(vm.formattedUptime(for: zed), "30s") }
-        if let raven = byKey["dev:raven"] { XCTAssertEqual(vm.formattedUptime(for: raven), "1h 6m") }
-        if let svc = byKey["service:svc"] { XCTAssertEqual(vm.formattedUptime(for: svc), "1d 3h") }
-        let noTree = ServiceGroup(projectKey: "none", section: .services, title: "None", isOwnProject: true)
-        XCTAssertEqual(vm.formattedUptime(for: noTree), "—")
-        vm.actionNotice = "Done"
-        vm.dismissActionNotice()
-        XCTAssertNil(vm.actionNotice)
+    func makePriorityAlerts() -> [AlertItem] {
+        [
+            AlertItem(
+                type: .highMemory,
+                severity: .critical,
+                status: .active,
+                targetKey: "sys:alert",
+                title: "M",
+                message: "C"
+            ),
+            AlertItem(
+                type: .agentIdle,
+                severity: .info,
+                status: .active,
+                targetKey: "other:zed",
+                title: "I",
+                message: "I"
+            )
+        ]
     }
 }

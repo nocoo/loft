@@ -1,4 +1,6 @@
+import CryptoKit
 import Foundation
+import ImageIO
 
 public struct GitHubRepoSlug: Sendable, Equatable, Hashable {
     public let owner: String
@@ -138,6 +140,25 @@ public struct HexlyProjectIdentity: Sendable, Equatable {
     }
 }
 
+public struct HexlyIconPayload: Sendable, Equatable {
+    public let identity: HexlyProjectIdentity
+    public let imageData: Data
+    public let fileExtension: String
+    public let sha256Prefix: String
+
+    public init(
+        identity: HexlyProjectIdentity,
+        imageData: Data,
+        fileExtension: String,
+        sha256Prefix: String
+    ) {
+        self.identity = identity
+        self.imageData = imageData
+        self.fileExtension = fileExtension
+        self.sha256Prefix = sha256Prefix
+    }
+}
+
 public struct HexlyIconFetchResult: Sendable, Equatable {
     public let identity: HexlyProjectIdentity
     public let localIconPath: String
@@ -149,33 +170,76 @@ public struct HexlyIconFetchResult: Sendable, Equatable {
 }
 
 public protocol HexlyHTTPTransport: Sendable {
-    func fetch(url: URL, timeoutSec: TimeInterval) async throws -> (Data, Int)
+    func fetch(url: URL, timeoutSec: TimeInterval, maxBytes: Int) async throws -> (Data, Int)
+}
+
+public final class HexlyRedirectGuard: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    public static let allowedHosts: Set<String> = ["hexly.ai", "h.no.mt"]
+
+    public static func isAllowedURL(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased() else {
+            return false
+        }
+        return allowedHosts.contains(host)
+    }
+
+    public func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest
+    ) async -> URLRequest? {
+        guard let nextURL = request.url, Self.isAllowedURL(nextURL) else {
+            return nil
+        }
+        return request
+    }
 }
 
 public struct URLSessionHexlyTransport: HexlyHTTPTransport {
+    private static let redirectGuard = HexlyRedirectGuard()
+
     private static let sharedSession: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.urlCache = nil
         cfg.httpCookieStorage = nil
         cfg.urlCredentialStorage = nil
         cfg.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        return URLSession(configuration: cfg)
+        return URLSession(configuration: cfg, delegate: redirectGuard, delegateQueue: nil)
     }()
 
     public init() {}
 
-    public func fetch(url: URL, timeoutSec: TimeInterval) async throws -> (Data, Int) {
+    public func fetch(url: URL, timeoutSec: TimeInterval, maxBytes: Int) async throws -> (Data, Int) {
         var req = URLRequest(url: url)
         req.timeoutInterval = timeoutSec
         req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        let (data, response) = try await Self.sharedSession.data(for: req)
+        let (stream, response) = try await Self.sharedSession.bytes(for: req)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        return (data, status)
+        if response.expectedContentLength > 0 && response.expectedContentLength > Int64(maxBytes) {
+            throw LoftError(code: .runtimeError, message: "Response exceeds maximum allowed size (\(maxBytes) bytes).")
+        }
+        var buffer = Data()
+        buffer.reserveCapacity(min(maxBytes, max(0, Int(response.expectedContentLength))))
+        for try await byte in stream {
+            if buffer.count >= maxBytes {
+                throw LoftError(code: .runtimeError, message: "Response exceeds maximum allowed size.")
+            }
+            buffer.append(byte)
+        }
+        return (buffer, status)
     }
 }
 
 public protocol HexlyIconFetching: Sendable {
     func fetchIdentity(owner: String, repo: String) async -> Result<HexlyProjectIdentity, LoftError>
+    func fetchIconPayload(owner: String, repo: String) async -> Result<HexlyIconPayload, LoftError>
+    func persistIconPayload(
+        _ payload: HexlyIconPayload,
+        targetSlug: String,
+        iconsDir: URL
+    ) -> Result<HexlyIconFetchResult, LoftError>
     func fetchAndCacheIcon(
         owner: String,
         repo: String,
@@ -186,8 +250,9 @@ public protocol HexlyIconFetching: Sendable {
 
 public struct HexlyIconClient: HexlyIconFetching {
     public static let defaultBaseOrigin = "https://hexly.ai"
-    private static let allowedIconHosts: Set<String> = ["hexly.ai", "h.no.mt"]
-    private static let maxIconBytes = 2_097_152
+    public static let maxMetadataBytes = 131_072
+    public static let maxIconBytes = 2_097_152
+    private static let maxIconDimension = 2048
 
     private let transport: any HexlyHTTPTransport
     private let baseOrigin: String
@@ -211,13 +276,20 @@ public struct HexlyIconClient: HexlyIconFetching {
             return .failure(LoftError(code: .invalidArgs, message: "Invalid hexly.ai project API URL."))
         }
         do {
-            let (data, status) = try await transport.fetch(url: url, timeoutSec: timeoutSec)
+            let (data, status) = try await transport.fetch(
+                url: url,
+                timeoutSec: timeoutSec,
+                maxBytes: Self.maxMetadataBytes
+            )
             if status == 404 {
                 let msg = "Project '\(slug.fullName)' not found on hexly.ai."
                 return .failure(LoftError(code: .notFound, message: msg))
             }
             guard (200...299).contains(status) else {
                 return .failure(LoftError(code: .runtimeError, message: "hexly.ai API returned HTTP \(status)."))
+            }
+            guard data.count <= Self.maxMetadataBytes else {
+                return .failure(LoftError(code: .runtimeError, message: "hexly.ai metadata exceeds 128 KB limit."))
             }
             let payload = try JSONDecoder().decode(HexlyProjectAPIResponse.self, from: data)
             let identity = HexlyProjectIdentity(
@@ -238,26 +310,22 @@ public struct HexlyIconClient: HexlyIconFetching {
         }
     }
 
-    public func fetchAndCacheIcon(
-        owner: String,
-        repo: String,
-        targetSlug: String,
-        iconsDir: URL
-    ) async -> Result<HexlyIconFetchResult, LoftError> {
+    public func fetchIconPayload(owner: String, repo: String) async -> Result<HexlyIconPayload, LoftError> {
         let identityResult = await fetchIdentity(owner: owner, repo: repo)
         guard case let .success(identity) = identityResult else {
             if case let .failure(err) = identityResult { return .failure(err) }
             return .failure(LoftError(code: .runtimeError, message: "Failed to fetch hexly.ai identity."))
         }
         let chosen = identity.smallIconURL.isEmpty ? identity.largeIconURL : identity.smallIconURL
-        guard let iconURL = URL(string: chosen),
-              iconURL.scheme?.lowercased() == "https",
-              let host = iconURL.host?.lowercased(),
-              Self.allowedIconHosts.contains(host) else {
+        guard let iconURL = URL(string: chosen), HexlyRedirectGuard.isAllowedURL(iconURL) else {
             return .failure(LoftError(code: .runtimeError, message: "Untrusted or missing hexly.ai icon URL."))
         }
         do {
-            let (data, status) = try await transport.fetch(url: iconURL, timeoutSec: timeoutSec)
+            let (data, status) = try await transport.fetch(
+                url: iconURL,
+                timeoutSec: timeoutSec,
+                maxBytes: Self.maxIconBytes
+            )
             guard (200...299).contains(status) else {
                 return .failure(LoftError(code: .runtimeError, message: "Icon download returned HTTP \(status)."))
             }
@@ -265,19 +333,72 @@ public struct HexlyIconClient: HexlyIconFetching {
                 let msg = "Downloaded icon exceeds 2 MB limit or is empty."
                 return .failure(LoftError(code: .runtimeError, message: msg))
             }
-            guard let ext = Self.detectImageExtension(data) else {
-                let msg = "Downloaded icon has unsupported image format."
+            guard let ext = Self.validateDecodableImageExtension(data) else {
+                let msg = "Downloaded icon is corrupt or has unsupported image format."
                 return .failure(LoftError(code: .runtimeError, message: msg))
             }
-            let fileURL = iconsDir.appendingPathComponent("\(ConfigPaths.sanitizeFilename(targetSlug)).\(ext)")
-            try AtomicFileWriter.write(data, to: fileURL, permissions: 0o644)
-            return .success(HexlyIconFetchResult(identity: identity, localIconPath: fileURL.path))
+            let digest = SHA256.hash(data: data)
+            let hashPrefix = digest.prefix(6).map { String(format: "%02x", $0) }.joined()
+            return .success(HexlyIconPayload(
+                identity: identity,
+                imageData: data,
+                fileExtension: ext,
+                sha256Prefix: hashPrefix
+            ))
         } catch let err as LoftError {
             return .failure(err)
         } catch {
             let msg = "Icon download failed: \(error.localizedDescription)"
             return .failure(LoftError(code: .runtimeError, message: msg))
         }
+    }
+
+    public func persistIconPayload(
+        _ payload: HexlyIconPayload,
+        targetSlug: String,
+        iconsDir: URL
+    ) -> Result<HexlyIconFetchResult, LoftError> {
+        let safeSlug = ConfigPaths.sanitizeFilename(targetSlug)
+        let filename = "\(safeSlug)-\(payload.sha256Prefix).\(payload.fileExtension)"
+        let fileURL = iconsDir.appendingPathComponent(filename)
+        do {
+            try AtomicFileWriter.write(payload.imageData, to: fileURL, permissions: 0o644)
+            return .success(HexlyIconFetchResult(identity: payload.identity, localIconPath: fileURL.path))
+        } catch let err as LoftError {
+            return .failure(err)
+        } catch {
+            let msg = "Failed to save icon: \(error.localizedDescription)"
+            return .failure(LoftError(code: .runtimeError, message: msg))
+        }
+    }
+
+    public func fetchAndCacheIcon(
+        owner: String,
+        repo: String,
+        targetSlug: String,
+        iconsDir: URL
+    ) async -> Result<HexlyIconFetchResult, LoftError> {
+        switch await fetchIconPayload(owner: owner, repo: repo) {
+        case let .failure(err):
+            return .failure(err)
+        case let .success(payload):
+            return persistIconPayload(payload, targetSlug: targetSlug, iconsDir: iconsDir)
+        }
+    }
+
+    static func validateDecodableImageExtension(_ data: Data) -> String? {
+        guard let ext = detectImageExtension(data) else { return nil }
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetCount(source) > 0,
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = props[kCGImagePropertyPixelWidth] as? Int,
+              let height = props[kCGImagePropertyPixelHeight] as? Int,
+              width > 0, height > 0,
+              width <= maxIconDimension, height <= maxIconDimension,
+              CGImageSourceCreateImageAtIndex(source, 0, nil) != nil else {
+            return nil
+        }
+        return ext
     }
 
     static func detectImageExtension(_ data: Data) -> String? {

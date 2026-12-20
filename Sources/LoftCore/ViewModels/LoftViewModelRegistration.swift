@@ -9,6 +9,27 @@ extension LoftViewModel {
         )
     }
 
+    public func fetchHexlyIconPreview(ownerRepo: String) async -> Result<HexlyIconPayload, LoftError> {
+        guard let slug = GitHubRepoSlug.parse(ownerRepo) else {
+            return .failure(LoftError(code: .invalidArgs, message: "Use GitHub 'owner/repo' format (e.g. nocoo/loft)."))
+        }
+        return await context.hexlyIconClient.fetchIconPayload(owner: slug.owner, repo: slug.repo)
+    }
+
+    public func persistHexlyIcon(
+        _ payload: HexlyIconPayload,
+        targetSlug: String
+    ) -> Result<HexlyIconFetchResult, LoftError> {
+        let safeSlug = ProjectRegistrationInspector.sanitizeSlug(
+            targetSlug.isEmpty ? payload.identity.repo : targetSlug
+        )
+        return context.hexlyIconClient.persistIconPayload(
+            payload,
+            targetSlug: safeSlug,
+            iconsDir: context.paths.iconsDir
+        )
+    }
+
     public func fetchHexlyIcon(
         ownerRepo: String,
         targetSlug: String
@@ -27,33 +48,31 @@ extension LoftViewModel {
 
     @discardableResult
     public func quickRegisterGroup(_ group: ServiceGroup) async -> Result<ServiceDefinition, LoftError> {
-        guard let tree = group.trees.first else {
+        guard !registeringGroups.contains(group.projectKey) else {
+            return .failure(LoftError(code: .runtimeError, message: "Registration already in progress."))
+        }
+        guard !group.trees.isEmpty else {
             let err = LoftError(code: .notFound, message: "Group '\(group.title)' has no active process tree.")
             actionError = err.message
             return .failure(err)
         }
-        var draft = SaveServiceDraft.from(group: group, tree: tree)
-        if let rootPath = group.project?.rootPath {
-            draft.cwd = ServiceMatcher.canonicalPath(rootPath)
+        guard group.trees.count == 1, let tree = group.trees.first else {
+            let msg = "Group '\(group.title)' has \(group.trees.count) process trees; select one in Save as Service."
+            let err = LoftError(code: .ambiguousTarget, message: msg)
+            actionError = err.message
+            return .failure(err)
         }
-        let uniqueID = nextAvailableServiceID(base: draft.id)
-        draft.id = uniqueID
 
-        var iconNote = ""
-        if let repoSlug = GitRemoteParser.parseGitHubOrigin(at: draft.cwd) {
-            if case let .success(fetched) = await context.hexlyIconClient.fetchAndCacheIcon(
-                owner: repoSlug.owner,
-                repo: repoSlug.repo,
-                targetSlug: uniqueID,
-                iconsDir: context.paths.iconsDir
-            ) {
-                draft.logoPath = fetched.localIconPath
-                if !fetched.identity.title.isEmpty {
-                    draft.name = fetched.identity.title
-                }
-                iconNote = " · icon from hexly.ai"
-            }
-        }
+        setRegistering(group.projectKey, active: true)
+        defer { setRegistering(group.projectKey, active: false) }
+
+        var draft = SaveServiceDraft.from(group: group, tree: tree)
+        draft.id = nextAvailableServiceID(base: draft.id)
+        let iconNote = await enrichQuickRegisterDraft(&draft, group: group)
+        let treePorts = Set(tree.listeningSockets.map(\.port))
+        let matchedURL = group.caddyRoutes
+            .first { route in route.upstreamPort.map { treePorts.contains($0) } ?? false }?
+            .clickableURL
 
         let svc = ServiceDefinition(
             id: draft.id,
@@ -62,13 +81,13 @@ extension LoftViewModel {
             cwd: ServiceMatcher.canonicalPath(draft.cwd),
             command: draft.command,
             expectedPorts: draft.expectedPorts.sorted(),
-            url: group.caddyRoutes.first?.clickableURL,
+            url: matchedURL,
             logoPath: draft.logoPath
         )
         switch await submitService(svc) {
         case .success:
             actionError = nil
-            actionNotice = "Registered '\(svc.name)' (id:\(svc.id))\(iconNote)"
+            showActionNotice("Registered '\(svc.name)' (id:\(svc.id))\(iconNote)")
             return .success(svc)
         case let .failure(err):
             actionError = err.message
@@ -76,66 +95,138 @@ extension LoftViewModel {
         }
     }
 
+    private func enrichQuickRegisterDraft(_ draft: inout SaveServiceDraft, group: ServiceGroup) async -> String {
+        guard config.ui.autoFetchHexlyIcons else { return "" }
+        let repoSlug = GitRemoteParser.parseGitHubOrigin(at: draft.cwd)
+            ?? group.project.flatMap { GitRemoteParser.parseGitHubOrigin(at: $0.rootPath) }
+        guard let repoSlug,
+              case let .success(fetched) = await context.hexlyIconClient.fetchAndCacheIcon(
+                  owner: repoSlug.owner,
+                  repo: repoSlug.repo,
+                  targetSlug: draft.id,
+                  iconsDir: context.paths.iconsDir
+              ) else {
+            return ""
+        }
+        draft.logoPath = fetched.localIconPath
+        if !fetched.identity.title.isEmpty {
+            draft.name = fetched.identity.title
+        }
+        return " · icon from hexly.ai"
+    }
+
     @discardableResult
     public func syncHexlyIcon(
         forServiceID id: String,
         explicitOwnerRepo: String? = nil
     ) async -> Result<ServiceDefinition, LoftError> {
-        guard var target = services.first(where: { $0.id == id }) else {
+        guard let initial = services.first(where: { $0.id == id }) else {
             let err = LoftError(code: .notFound, message: "Service '\(id)' not found.")
             actionError = err.message
             return .failure(err)
         }
-        let repoSlug: GitHubRepoSlug?
-        if let explicit = explicitOwnerRepo?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
-            repoSlug = GitHubRepoSlug.parse(explicit)
-        } else {
-            repoSlug = GitRemoteParser.parseGitHubOrigin(at: target.cwd)
-        }
+        let repoSlug = resolveGitHubRepo(forCWD: initial.cwd, explicitOwnerRepo: explicitOwnerRepo)
         guard let slug = repoSlug else {
             let err = LoftError(
                 code: .notFound,
-                message: "No GitHub remote found in '\(target.cwd)' for hexly.ai lookup."
+                message: "No GitHub remote found in '\(initial.cwd)' for hexly.ai lookup."
             )
             actionError = err.message
             return .failure(err)
         }
 
-        let fetched = await context.hexlyIconClient.fetchAndCacheIcon(
-            owner: slug.owner,
-            repo: slug.repo,
-            targetSlug: target.id,
-            iconsDir: context.paths.iconsDir
-        )
+        let fetched = await context.hexlyIconClient.fetchIconPayload(owner: slug.owner, repo: slug.repo)
         switch fetched {
         case let .failure(err):
             actionError = err.message
             return .failure(err)
-        case let .success(result):
-            target.logoPath = result.localIconPath
-            do {
-                _ = try context.serviceStore.upsert(target)
-                services = try context.serviceStore.load().services
-                actionError = nil
-                actionNotice = "Synced '\(target.name)' icon from hexly.ai"
-                await refreshNow(forceLaunchd: true)
-                return .success(target)
-            } catch {
-                let err = LoftError(code: .runtimeError, message: error.localizedDescription)
-                actionError = err.message
-                return .failure(err)
-            }
+        case let .success(payload):
+            return await commitSyncedIconPayload(payload, forServiceID: id)
         }
     }
 
-    private func nextAvailableServiceID(base: String) -> String {
+    private func resolveGitHubRepo(forCWD cwd: String, explicitOwnerRepo: String?) -> GitHubRepoSlug? {
+        if let explicit = explicitOwnerRepo?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+            return GitHubRepoSlug.parse(explicit)
+        }
+        if let direct = GitRemoteParser.parseGitHubOrigin(at: cwd) {
+            return direct
+        }
+        if let enclosing = ProjectEnricher.enrich(cwd: cwd, projectRoots: config.ownership.projectRoots) {
+            return GitRemoteParser.parseGitHubOrigin(at: enclosing.rootPath)
+        }
+        return nil
+    }
+
+    private func commitSyncedIconPayload(
+        _ payload: HexlyIconPayload,
+        forServiceID id: String
+    ) async -> Result<ServiceDefinition, LoftError> {
+        do {
+            var updatedService: ServiceDefinition?
+            let registry = try context.serviceStore.mutate { registry in
+                guard let idx = registry.services.firstIndex(where: { $0.id == id }) else {
+                    throw LoftError(code: .notFound, message: "Service '\(id)' was removed during icon sync.")
+                }
+                let persisted = context.hexlyIconClient.persistIconPayload(
+                    payload,
+                    targetSlug: id,
+                    iconsDir: context.paths.iconsDir
+                )
+                switch persisted {
+                case let .failure(err):
+                    throw err
+                case let .success(saved):
+                    registry.services[idx].logoPath = saved.localIconPath
+                    updatedService = registry.services[idx]
+                }
+            }
+            services = registry.services
+            guard let updated = updatedService else {
+                let err = LoftError(code: .notFound, message: "Service '\(id)' not found.")
+                actionError = err.message
+                return .failure(err)
+            }
+            actionError = nil
+            showActionNotice("Synced '\(updated.name)' icon from hexly.ai")
+            await refreshNow(forceLaunchd: true)
+            return .success(updated)
+        } catch let err as LoftError {
+            actionError = err.message
+            return .failure(err)
+        } catch {
+            let err = LoftError(code: .runtimeError, message: error.localizedDescription)
+            actionError = err.message
+            return .failure(err)
+        }
+    }
+
+    func nextAvailableServiceID(base: String) -> String {
         let existing = Set(services.map(\.id))
         let clean = ProjectRegistrationInspector.sanitizeSlug(base)
-        if !existing.contains(clean) { return clean }
-        for suffix in 2...99 {
-            let candidate = "\(clean)-\(suffix)"
-            if !existing.contains(candidate) { return candidate }
+        if ServiceStore.isValidServiceID(clean), !existing.contains(clean) {
+            return clean
         }
-        return "\(clean)-\(Int(context.clock.nowDate().timeIntervalSince1970))"
+        for suffix in 2...99 {
+            let candidate = suffixedServiceID(base: clean, suffix: "-\(suffix)")
+            if ServiceStore.isValidServiceID(candidate), !existing.contains(candidate) {
+                return candidate
+            }
+        }
+        let ts = Int(context.clock.nowDate().timeIntervalSince1970)
+        for attempt in 0...99 {
+            let tag = attempt == 0 ? "-\(ts)" : "-\(ts)-\(attempt)"
+            let candidate = suffixedServiceID(base: clean, suffix: tag)
+            if ServiceStore.isValidServiceID(candidate), !existing.contains(candidate) {
+                return candidate
+            }
+        }
+        return suffixedServiceID(base: "svc", suffix: "-\(UUID().uuidString.prefix(8).lowercased())")
+    }
+
+    private func suffixedServiceID(base: String, suffix: String) -> String {
+        let maxBaseLen = max(1, 64 - suffix.count)
+        let prefix = ProjectRegistrationInspector.sanitizeSlug(base, maxLength: maxBaseLen)
+        return "\(prefix)\(suffix)"
     }
 }
