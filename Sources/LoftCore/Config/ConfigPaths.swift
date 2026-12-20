@@ -16,6 +16,7 @@ public struct ConfigPaths: Sendable, Codable, Equatable {
     public var runtimeDir: URL { configDir.appendingPathComponent("runtime") }
     public var tokensDir: URL { configDir.appendingPathComponent("tokens") }
     public var archiveDir: URL { configDir.appendingPathComponent("archive") }
+    public var iconsDir: URL { configDir.appendingPathComponent("icons") }
     public var registryLockURL: URL { locksDir.appendingPathComponent("registry.lock") }
     public var appLockURL: URL { locksDir.appendingPathComponent("app.lock") }
     public var tokensLockURL: URL { locksDir.appendingPathComponent("tokens.lock") }
@@ -50,6 +51,10 @@ public struct ConfigPaths: Sendable, Codable, Equatable {
 
     public func launchdLogURL(for id: String) -> URL {
         logDir.appendingPathComponent("\(Self.sanitizeFilename(id)).launchd.log")
+    }
+
+    public func iconFileURL(for slug: String, ext: String) -> URL {
+        iconsDir.appendingPathComponent("\(Self.sanitizeFilename(slug)).\(Self.sanitizeFilename(ext))")
     }
 
     public func validatedSocketPath() throws -> String {

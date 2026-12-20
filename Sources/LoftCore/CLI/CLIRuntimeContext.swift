@@ -10,6 +10,7 @@ public struct CLIRuntimeContext: Sendable {
     public let runner: ManagedProcessRunner
     public let launchAgentManager: LaunchAgentManager
     public let caddyClient: CaddyClient
+    public let hexlyIconClient: any HexlyIconFetching
     public let socketClient: any SocketRPCClient
     public let pathResolver: any ShellPathResolving
     public let clock: any ClockProviding
@@ -26,6 +27,7 @@ public struct CLIRuntimeContext: Sendable {
         runner: ManagedProcessRunner,
         launchAgentManager: LaunchAgentManager,
         caddyClient: CaddyClient,
+        hexlyIconClient: any HexlyIconFetching = HexlyIconClient(),
         socketClient: any SocketRPCClient,
         pathResolver: any ShellPathResolving,
         clock: any ClockProviding,
@@ -41,6 +43,7 @@ public struct CLIRuntimeContext: Sendable {
         self.runner = runner
         self.launchAgentManager = launchAgentManager
         self.caddyClient = caddyClient
+        self.hexlyIconClient = hexlyIconClient
         self.socketClient = socketClient
         self.pathResolver = pathResolver
         self.clock = clock

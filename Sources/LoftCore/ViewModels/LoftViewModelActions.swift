@@ -52,6 +52,7 @@ public struct SaveServiceDraft: Sendable, Equatable {
     public var cwd: String
     public var command: [String]
     public var expectedPorts: [Int]
+    public var logoPath: String?
     public var mode: ServiceMode
 
     public init(
@@ -60,6 +61,7 @@ public struct SaveServiceDraft: Sendable, Equatable {
         cwd: String,
         command: [String],
         expectedPorts: [Int],
+        logoPath: String? = nil,
         mode: ServiceMode = .loft
     ) {
         self.id = id
@@ -67,6 +69,7 @@ public struct SaveServiceDraft: Sendable, Equatable {
         self.cwd = cwd
         self.command = command
         self.expectedPorts = expectedPorts
+        self.logoPath = logoPath
         self.mode = mode
     }
 
@@ -268,7 +271,8 @@ extension LoftViewModel {
             mode: draft.mode,
             cwd: ServiceMatcher.canonicalPath(draft.cwd),
             command: draft.command,
-            expectedPorts: draft.expectedPorts.sorted()
+            expectedPorts: draft.expectedPorts.sorted(),
+            logoPath: draft.logoPath
         )
         return await submitService(svc)
     }
