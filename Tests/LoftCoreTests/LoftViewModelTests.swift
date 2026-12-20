@@ -281,8 +281,8 @@ final class LoftViewModelTests: XCTestCase {
         await vm.cleanIdleAgents(dryRun: true)
         await vm.startService(id: "app1")
         await vm.restartService(id: "app1", takeover: true)
-        if case let .success(xml) = await vm.previewPromotePlist(id: "app1") {
-            XCTAssertTrue(xml.contains("<plist"))
+        if case let .success(xml) = await vm.previewPromotePlist(id: "app1", noStart: true) {
+            XCTAssertTrue(xml.contains("<false/>"))
         } else {
             XCTFail("Expected plist dry-run preview")
         }

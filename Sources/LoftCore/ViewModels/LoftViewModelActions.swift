@@ -328,8 +328,10 @@ extension LoftViewModel {
         return await saveTreeAsService(draft: draft)
     }
 
-    public func previewPromotePlist(id: String) async -> Result<String, LoftError> {
-        let res = await CLIApplication.execute(arguments: ["promote", id, "--dry-run"]) { _ in self.context }
+    public func previewPromotePlist(id: String, noStart: Bool = false) async -> Result<String, LoftError> {
+        var args = ["promote", id, "--dry-run"]
+        if noStart { args.append("--no-start") }
+        let res = await CLIApplication.execute(arguments: args) { _ in self.context }
         guard res.exitCode == 0 else {
             return .failure(LoftError(code: .runtimeError, message: Self.extractCLIErrorMessage(from: res)))
         }

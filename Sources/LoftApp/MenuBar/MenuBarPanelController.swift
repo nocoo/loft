@@ -69,8 +69,8 @@ final class MenuBarPanelController: NSObject {
         let height = min(max(ceil(fitting.height), 420), maxHeight)
         let left = min(max(bounds.minX, anchor.midX - width / 2), bounds.maxX - width)
         popup.setFrame(NSRect(x: round(left), y: round(top - height), width: width, height: height), display: true)
-        onVisibilityChanged(true)
         popup.makeKeyAndOrderFront(nil)
+        onVisibilityChanged(true)
         installMonitors()
     }
 

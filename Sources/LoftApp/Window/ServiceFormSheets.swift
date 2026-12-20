@@ -311,19 +311,45 @@ enum ModeTransitionKind: String, Identifiable {
 }
 
 struct ModeTransitionSheetView: View {
+    private enum PromotePreviewState: Equatable {
+        case loading
+        case ready(String)
+        case failed(String)
+    }
+
     let kind: ModeTransitionKind
     let service: ServiceDefinition
     let isExternalRunning: Bool
     @Bindable var viewModel: LoftViewModel
     @Environment(\.dismiss) private var dismiss
 
-    @State private var plistPreview = "Generating LaunchAgent plist preview…"
-    @State private var previewFailed = false
+    @State private var previewState: PromotePreviewState = .loading
     @State private var takeover = false
     @State private var noStart = false
     @State private var deletePlist = false
     @State private var localError: String?
     @State private var isSubmitting = false
+
+    private var isPreviewReady: Bool {
+        if case .ready = previewState { return true }
+        return false
+    }
+
+    private var previewDisplayText: String {
+        switch previewState {
+        case .loading:
+            "Generating LaunchAgent plist preview…"
+        case let .ready(xml):
+            xml
+        case let .failed(err):
+            err
+        }
+    }
+
+    private var isPreviewFailed: Bool {
+        if case .failed = previewState { return true }
+        return false
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -344,15 +370,17 @@ struct ModeTransitionSheetView: View {
         .frame(width: 500)
         .background(LoftPalette.canvas)
         .tint(LoftPalette.action)
-        .task {
+        .task(id: noStart) {
             guard kind == .promote else { return }
-            switch await viewModel.previewPromotePlist(id: service.id) {
+            let requestedNoStart = noStart
+            previewState = .loading
+            let result = await viewModel.previewPromotePlist(id: service.id, noStart: requestedNoStart)
+            guard !Task.isCancelled, noStart == requestedNoStart else { return }
+            switch result {
             case let .success(xml):
-                plistPreview = xml
-                previewFailed = false
+                previewState = .ready(xml)
             case let .failure(err):
-                plistPreview = err.message
-                previewFailed = true
+                previewState = .failed(err.message)
             }
         }
     }
@@ -376,9 +404,9 @@ struct ModeTransitionSheetView: View {
     private var promoteBody: some View {
         VStack(alignment: .leading, spacing: 11) {
             ScrollView([.vertical, .horizontal]) {
-                Text(plistPreview)
+                Text(previewDisplayText)
                     .font(LoftPalette.mono)
-                    .foregroundStyle(previewFailed ? LoftPalette.danger : .primary)
+                    .foregroundStyle(isPreviewFailed ? LoftPalette.danger : .primary)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(10)
@@ -430,7 +458,7 @@ struct ModeTransitionSheetView: View {
             Button(title) { submit() }
                 .buttonStyle(LoftButtonStyle(role: kind == .promote ? .primary : .caution))
                 .keyboardShortcut(.defaultAction)
-                .disabled(isSubmitting || (kind == .promote && previewFailed))
+                .disabled(isSubmitting || (kind == .promote && !isPreviewReady))
         }
     }
 
