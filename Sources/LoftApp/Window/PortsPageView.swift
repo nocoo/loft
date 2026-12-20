@@ -1,0 +1,327 @@
+import LoftCore
+import SwiftUI
+
+struct PortsPageView: View {
+    @Bindable var viewModel: LoftViewModel
+    let onOpenServiceLogs: (ServiceDefinition) -> Void
+    let onOpenCaddy: () -> Void
+    let onOpenAddService: () -> Void
+    let onSaveGroup: (ServiceGroup) -> Void
+
+    @FocusState private var searchFocused: Bool
+    @State private var heroHovered = false
+
+    var body: some View {
+        let display = viewModel.popoverDisplayData()
+        VStack(alignment: .leading, spacing: 14) {
+            headerSection
+            telemetryStrip
+            cleanBannerIfNeeded
+            filterControls(counts: display.counts)
+            processTable(items: display.groups)
+        }
+        .background(
+            Button { searchFocused = true } label: { EmptyView() }
+                .frame(width: 0, height: 0)
+                .opacity(0)
+                .keyboardShortcut("f", modifiers: .command)
+                .accessibilityHidden(true)
+        )
+    }
+
+    private var headerSection: some View {
+        PageHeader("Ports & Activity", subtitle: coverageSubtitle) {
+            Button {
+                Task { await viewModel.previewCleanIdleAgents() }
+            } label: {
+                Label(viewModel.isCleaningIdle ? "Checking…" : "Clean Idle", systemImage: "sparkles")
+            }
+            .buttonStyle(LoftButtonStyle(role: .secondary, compact: true))
+            .disabled(viewModel.isCleaningIdle || viewModel.cleanPreviewResult != nil)
+
+            Button(action: onOpenAddService) {
+                Label("Register Service", systemImage: "plus")
+            }
+            .buttonStyle(LoftButtonStyle(role: .primary, compact: true))
+
+            ToolbarAction(
+                title: "Refresh Telemetry (⌘R)",
+                symbol: "arrow.clockwise",
+                feedback: { ToolbarFeedback(symbol: "arrow.clockwise", color: LoftPalette.accent, spins: true) },
+                action: { Task { await viewModel.refreshNow(forceLaunchd: true, forceCaddy: true) } }
+            )
+        }
+    }
+
+    private var telemetryStrip: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 14) {
+                healthSummaryCard
+                    .frame(width: 270)
+                TelemetryTrendsView(viewModel: viewModel, compact: false)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 15)
+                    .loftSurface()
+            }
+            VStack(spacing: 12) {
+                healthSummaryCard
+                TelemetryTrendsView(viewModel: viewModel, compact: false)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 15)
+                    .loftSurface()
+            }
+        }
+    }
+
+    private var healthSummaryCard: some View {
+        let scoreText = viewModel.healthScore.map(String.init) ?? "—"
+        let load = min(1.0, CGFloat(viewModel.totalActiveCPUPercent / 60.0))
+        let caddy = viewModel.snapshot?.caddyStatus ?? CaddyStatus()
+        let caddyText = !viewModel.config.caddy.enabled
+            ? "Caddy off"
+            : (caddy.reachable ? "\(caddy.routeCount) routes" : "Caddy offline")
+        let alertsCount = viewModel.allAlerts.count
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Circle()
+                    .fill(healthDot)
+                    .frame(width: 8, height: 8)
+                    .shadow(color: healthDot.opacity(0.65), radius: 4, y: 1)
+                Text(scoreText)
+                    .font(.system(size: 30, weight: .bold, design: .rounded).monospacedDigit())
+                Text(viewModel.healthLabel)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.88))
+                Spacer()
+            }
+            HStack(spacing: 8) {
+                Button(action: onOpenCaddy) {
+                    Label(caddyText, systemImage: "network")
+                        .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                        .padding(.horizontal, 10)
+                        .frame(height: 26)
+                        .background(.white.opacity(0.16), in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(PressFeedback())
+
+                Text(alertsCount == 0 ? "0 alerts" : "\(alertsCount) alert\(alertsCount == 1 ? "" : "s")")
+                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                    .padding(.horizontal, 10)
+                    .frame(height: 26)
+                    .background(
+                        alertsCount == 0 ? Color.white.opacity(0.12) : Color.orange.opacity(0.30),
+                        in: Capsule()
+                    )
+            }
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 15)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background { SignalFieldView(loadFactor: load, compact: false, hovered: heroHovered) }
+        .clipShape(.rect(cornerRadius: LoftPalette.cardRadius, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: LoftPalette.cardRadius, style: .continuous)
+                .strokeBorder(.white.opacity(0.14), lineWidth: 0.7)
+        }
+        .onHover { heroHovered = $0 }
+    }
+
+    @ViewBuilder
+    private var cleanBannerIfNeeded: some View {
+        if let preview = viewModel.cleanPreviewResult, preview.totalCandidates > 0 {
+            HStack(spacing: 10) {
+                Image(systemName: "sparkles").foregroundStyle(LoftPalette.caution)
+                Text("Stop \(preview.totalCandidates) agent process tree(s) idle for more than 4 hours?")
+                    .font(LoftPalette.label)
+                Spacer()
+                Button("Cancel") { viewModel.dismissCleanPreview() }
+                    .buttonStyle(LoftButtonStyle(role: .secondary, compact: true))
+                Button("Confirm Clean") { Task { await viewModel.cleanIdleAgents(dryRun: false) } }
+                    .buttonStyle(LoftButtonStyle(role: .caution, compact: true))
+                    .disabled(viewModel.isCleaningIdle)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(LoftPalette.caution.opacity(0.13), in: .rect(cornerRadius: 13, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .strokeBorder(LoftPalette.caution.opacity(0.28), lineWidth: 0.7)
+            }
+        } else if let notice = viewModel.cleanStatusNotice {
+            HStack(spacing: 10) {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(LoftPalette.success)
+                Text(notice).font(LoftPalette.label)
+                Spacer()
+                Button("Dismiss") { viewModel.dismissCleanPreview() }
+                    .buttonStyle(LoftButtonStyle(role: .secondary, compact: true))
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(LoftPalette.success.opacity(0.12), in: .rect(cornerRadius: 13, style: .continuous))
+        }
+    }
+
+    private var sortOptions: [(value: SortOption, title: String)] {
+        [
+            (.memoryDesc, "Memory ↓"),
+            (.cpuDesc, "CPU ↓"),
+            (.portAsc, "Port ↑"),
+            (.nameAsc, "Name A–Z"),
+            (.uptimeDesc, "Uptime ↓")
+        ]
+    }
+
+    private func filterOptions(counts: [PopoverFilter: Int]) -> [LoftSegmentOption<PopoverFilter>] {
+        PopoverFilter.allCases.map { filter in
+            LoftSegmentOption(value: filter, title: filter.label, count: counts[filter] ?? 0)
+        }
+    }
+
+    private func filterControls(counts: [PopoverFilter: Int]) -> some View {
+        let segments = filterOptions(counts: counts)
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                LoftSearchField(
+                    placeholder: "Filter project, port, domain, PID… (⌘F)",
+                    text: $viewModel.searchText,
+                    height: 34,
+                    isFocused: $searchFocused
+                )
+                .frame(minWidth: 220, maxWidth: 320)
+                LoftSegmentedPicker(options: segments, selection: $viewModel.selectedPopoverFilter, minHeight: 27)
+                LoftSelectMenu(
+                    title: "Sort Order",
+                    options: sortOptions,
+                    selection: $viewModel.sortOrder,
+                    width: 122,
+                    compact: true
+                )
+            }
+            VStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    LoftSearchField(
+                        placeholder: "Filter project, port, domain, PID…",
+                        text: $viewModel.searchText,
+                        height: 32,
+                        isFocused: $searchFocused
+                    )
+                    LoftSelectMenu(
+                        title: "Sort Order",
+                        options: sortOptions,
+                        selection: $viewModel.sortOrder,
+                        width: 122,
+                        compact: true
+                    )
+                }
+                LoftSegmentedPicker(options: segments, selection: $viewModel.selectedPopoverFilter, minHeight: 27)
+            }
+        }
+    }
+
+    private func processTable(items: [ServiceGroup]) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 9) {
+                Text("Process / Service")
+                    .font(LoftPalette.micro)
+                    .foregroundStyle(LoftPalette.detail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text("MEM")
+                    .font(LoftPalette.micro)
+                    .foregroundStyle(LoftPalette.muted)
+                    .frame(width: LoftPalette.memColWidth, alignment: .trailing)
+                Text("CPU")
+                    .font(LoftPalette.micro)
+                    .foregroundStyle(LoftPalette.muted)
+                    .frame(width: LoftPalette.cpuColWidth, alignment: .trailing)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            Divider()
+            tableRows(items: items)
+        }
+        .padding(6)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .loftSurface()
+    }
+
+    @ViewBuilder
+    private func tableRows(items: [ServiceGroup]) -> some View {
+        if viewModel.telemetryReadiness == .loading {
+            VStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Scanning ports & process trees…").font(LoftPalette.caption).foregroundStyle(LoftPalette.detail)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if viewModel.telemetryReadiness == .failed {
+            failedScanPlaceholder
+        } else if items.isEmpty {
+            let emptyMsg = viewModel.searchText.isEmpty
+                ? "No matching processes in this scope."
+                : "No matches for \"\(viewModel.searchText)\"."
+            VStack(spacing: 8) {
+                Image(systemName: "tray").font(.system(size: 22)).foregroundStyle(LoftPalette.muted)
+                Text(emptyMsg).font(LoftPalette.label).foregroundStyle(LoftPalette.detail)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ScrollView {
+                LazyVStack(spacing: 2) {
+                    ForEach(items) { group in
+                        ProcessGroupRowView(
+                            group: group,
+                            viewModel: viewModel,
+                            onOpenLogs: onOpenServiceLogs,
+                            onSaveGroup: onSaveGroup
+                        )
+                    }
+                }
+                .padding(.horizontal, 4)
+                .padding(.vertical, 4)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+    }
+
+    private var failedScanPlaceholder: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(.system(size: 24))
+                .foregroundStyle(LoftPalette.danger)
+            Text(viewModel.scanError ?? "Telemetry scan failed.")
+                .font(LoftPalette.label)
+            Button("Retry Scan") {
+                Task { await viewModel.refreshNow(forceLaunchd: true, forceCaddy: true) }
+            }
+            .buttonStyle(LoftButtonStyle(role: .primary, compact: true))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var coverageSubtitle: String {
+        switch viewModel.telemetryReadiness {
+        case .loading:
+            return "Awaiting initial telemetry snapshot…"
+        case .failed:
+            return viewModel.scanError ?? "Telemetry scan failed"
+        case .stale, .ready:
+            let ports = viewModel.totalListeningPortCount
+            let managed = "\(viewModel.managedRunningCount)/\(viewModel.managedTotalCount)"
+            if let cov = viewModel.snapshot?.coverage, cov.inaccessiblePIDCount > 0 {
+                let restricted = cov.inaccessiblePIDCount
+                return "\(ports) listening ports · \(managed) managed · \(restricted) system PIDs restricted"
+            }
+            return "\(ports) listening ports · \(managed) managed active"
+        }
+    }
+
+    private var healthDot: Color {
+        guard let score = viewModel.healthScore, viewModel.telemetryReadiness != .failed else {
+            return viewModel.telemetryReadiness == .failed ? .pink : .cyan
+        }
+        if score >= 90 && viewModel.telemetryReadiness == .ready { return .mint }
+        return score >= 65 ? .orange : .pink
+    }
+}

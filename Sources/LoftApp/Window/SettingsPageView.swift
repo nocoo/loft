@@ -1,0 +1,364 @@
+import AppKit
+import LoftCore
+import SwiftUI
+
+struct SettingsPageView: View {
+    @Bindable var viewModel: LoftViewModel
+
+    @State private var symlinkState = LoginItemService.installedCLISymlinkState()
+    @State private var symlinkFeedback: String?
+    @State private var loginStatus = LoginItemService.shared.currentStatus()
+    @State private var loginFeedback: String?
+    @State private var newProjectRoot = ""
+    @State private var adminURLDraft = ""
+    @State private var caddyURLError: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            PageHeader(
+                "Settings",
+                subtitle: "Menu bar behavior, workspace discovery, sampling cadence, and Caddy integration."
+            ) {
+                EmptyView()
+            }
+            generalGroup
+            discoveryGroup
+            samplingAndAlertsGroup
+            caddyGroup
+        }
+        .onAppear { syncLocalState() }
+        .onChange(of: viewModel.config.caddy.adminURL) { _, newURL in
+            adminURLDraft = newURL
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            loginStatus = LoginItemService.shared.currentStatus()
+            symlinkState = LoginItemService.installedCLISymlinkState()
+        }
+    }
+
+    private var generalGroup: some View {
+        let configMismatch = viewModel.config.ui.launchAtLogin != (loginStatus == .enabled)
+        return PreferenceGroup("General & CLI") {
+            PreferenceRow(
+                "Menu Bar Format",
+                detail: "Sample: \(formatExampleText) · Live: \(liveMenuLabel)",
+                symbol: "menubar.rectangle"
+            ) {
+                LoftSelectMenu(
+                    title: "Menu Bar Format",
+                    options: [
+                        (.iconOnly, "Icon Only"),
+                        (.count, "Active Count"),
+                        (.countAndMemory, "Count & Memory")
+                    ],
+                    selection: Binding(
+                        get: { viewModel.config.ui.menuBarFormat },
+                        set: { val in mutateConfig { $0.ui.menuBarFormat = val } }
+                    ),
+                    width: 190
+                )
+            }
+            Divider()
+            PreferenceRow(
+                "On Quit Mode A Policy",
+                detail: "How Loft handles active Mode A processes when quitting.",
+                symbol: "power"
+            ) {
+                LoftSelectMenu(
+                    title: "Quit Policy",
+                    options: [
+                        (.stop, "Stop Managed Services"),
+                        (.detach, "Detach & Keep Running"),
+                        (.ask, "Ask on Quit")
+                    ],
+                    selection: Binding(
+                        get: { viewModel.config.termination.onQuitManagedPolicy },
+                        set: { val in mutateConfig { $0.termination.onQuitManagedPolicy = val } }
+                    ),
+                    width: 210
+                )
+            }
+            Divider()
+            PreferenceRow(
+                "Launch at Login",
+                detail: loginDetailText(mismatch: configMismatch),
+                symbol: "person.crop.circle.badge.checkmark"
+            ) {
+                if configMismatch && loginStatus != .unsupportedInDevBuild {
+                    Button("Sync") {
+                        mutateConfig { $0.ui.launchAtLogin = (loginStatus == .enabled) }
+                    }
+                    .buttonStyle(LoftButtonStyle(role: .caution, compact: true))
+                }
+                Button("System Settings") {
+                    LoginItemService.shared.openSystemLoginSettings()
+                }
+                .buttonStyle(LoftButtonStyle(role: .secondary, compact: true))
+                Toggle("Launch at Login", isOn: Binding(
+                    get: { loginStatus == .enabled },
+                    set: { enabled in toggleLaunchAtLogin(enabled) }
+                ))
+                .toggleStyle(LoftToggleStyle())
+                .labelsHidden()
+            }
+            Divider()
+            PreferenceRow(
+                "CLI Symlink (loft)",
+                detail: symlinkFeedback ?? symlinkState.summaryText,
+                symbol: "terminal"
+            ) {
+                Button("Install Symlink") { installSymlink() }
+                    .buttonStyle(LoftButtonStyle(role: .secondary, compact: true))
+                    .disabled(!symlinkState.canInstallSafely)
+            }
+        }
+    }
+
+    private var discoveryGroup: some View {
+        PreferenceGroup("Ownership Discovery") {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Project roots whose child runtimes are grouped under Own Dev Projects.")
+                    .font(LoftPalette.caption)
+                    .foregroundStyle(LoftPalette.detail)
+                ForEach(viewModel.config.ownership.projectRoots, id: \.self) { root in
+                    HStack(spacing: 10) {
+                        Image(systemName: "folder")
+                            .font(.system(size: 13))
+                            .foregroundStyle(LoftPalette.accent)
+                        Text(root)
+                            .font(LoftPalette.mono)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer()
+                        Button("Remove") {
+                            mutateConfig { $0.ownership.projectRoots.removeAll { $0 == root } }
+                        }
+                        .buttonStyle(LoftButtonStyle(role: .destructive, compact: true, horizontalPadding: 10))
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(LoftPalette.inset.opacity(0.62), in: .rect(cornerRadius: 10, style: .continuous))
+                }
+                HStack(spacing: 8) {
+                    TextField("~/workspace", text: $newProjectRoot)
+                        .loftField(height: 34)
+                    Button("Add Path") {
+                        let trimmed = newProjectRoot.trimmingCharacters(in: .whitespaces)
+                        guard !trimmed.isEmpty else { return }
+                        mutateConfig { cfg in
+                            if !cfg.ownership.projectRoots.contains(trimmed) {
+                                cfg.ownership.projectRoots.append(trimmed)
+                            }
+                        }
+                        newProjectRoot = ""
+                    }
+                    .buttonStyle(LoftButtonStyle(role: .secondary, compact: true))
+                    Button("Choose Folder…") { chooseProjectFolder() }
+                        .buttonStyle(LoftButtonStyle(role: .primary, compact: true))
+                }
+            }
+            .padding(.vertical, 10)
+        }
+    }
+
+    private var samplingAndAlertsGroup: some View {
+        let bounds = AlertRuleConfig.memoryStepperBounds(
+            warnMB: viewModel.config.alerts.memoryWarnMB,
+            criticalMB: viewModel.config.alerts.memoryCriticalMB
+        )
+        return PreferenceGroup("Sampling & Memory Alerts") {
+            PreferenceRow(
+                "Foreground Scan Interval",
+                detail: "Cadence while panel or workspace is open.",
+                symbol: "timer"
+            ) {
+                LoftStepper(
+                    value: viewModel.config.scan.foregroundIntervalSec,
+                    range: 1...60,
+                    step: 1,
+                    suffix: " s"
+                ) { next in
+                    mutateConfig { $0.scan.foregroundIntervalSec = next }
+                }
+            }
+            Divider()
+            PreferenceRow(
+                "Background Scan Interval",
+                detail: "Low-overhead daemon cadence when idle.",
+                symbol: "moon.zzz"
+            ) {
+                LoftStepper(
+                    value: viewModel.config.scan.backgroundIntervalSec,
+                    range: 2...300,
+                    step: 2,
+                    suffix: " s"
+                ) { next in
+                    mutateConfig { $0.scan.backgroundIntervalSec = next }
+                }
+            }
+            Divider()
+            PreferenceRow(
+                "Memory Warning Threshold",
+                detail: "Per-group physical footprint warning.",
+                symbol: "memorychip"
+            ) {
+                LoftStepper(
+                    value: viewModel.config.alerts.memoryWarnMB,
+                    range: bounds.warn,
+                    step: 256,
+                    suffix: " MB"
+                ) { next in
+                    mutateConfig { cfg in
+                        cfg.alerts.memoryWarnMB = next
+                        if cfg.alerts.memoryCriticalMB < next { cfg.alerts.memoryCriticalMB = next }
+                    }
+                }
+            }
+            Divider()
+            PreferenceRow(
+                "Memory Critical Threshold",
+                detail: "Triggers critical alert badge.",
+                symbol: "exclamationmark.octagon"
+            ) {
+                LoftStepper(
+                    value: viewModel.config.alerts.memoryCriticalMB,
+                    range: bounds.critical,
+                    step: 256,
+                    suffix: " MB"
+                ) { next in
+                    mutateConfig { cfg in
+                        cfg.alerts.memoryCriticalMB = max(next, cfg.alerts.memoryWarnMB)
+                    }
+                }
+            }
+            Divider()
+            PreferenceRow(
+                "Desktop Notifications",
+                detail: "Cooldown-throttled macOS alert banners.",
+                symbol: "bell.badge"
+            ) {
+                Toggle("Desktop Notifications", isOn: Binding(
+                    get: { viewModel.config.alerts.desktopNotifications },
+                    set: { val in mutateConfig { $0.alerts.desktopNotifications = val } }
+                ))
+                .toggleStyle(LoftToggleStyle())
+                .labelsHidden()
+            }
+        }
+    }
+}
+
+private extension SettingsPageView {
+    var caddyGroup: some View {
+        PreferenceGroup("Caddy Admin Integration") {
+            PreferenceRow(
+                "Read-Only Route Discovery",
+                detail: "Query local Caddy Admin API to pair domains with listening ports.",
+                symbol: "network"
+            ) {
+                Toggle("Enable Caddy Discovery", isOn: Binding(
+                    get: { viewModel.config.caddy.enabled },
+                    set: { val in mutateConfig { $0.caddy.enabled = val } }
+                ))
+                .toggleStyle(LoftToggleStyle())
+                .labelsHidden()
+            }
+            Divider()
+            PreferenceRow(
+                "Admin API Endpoint",
+                detail: caddyURLError ?? "Default: http://127.0.0.1:2019",
+                symbol: "link"
+            ) {
+                TextField("http://127.0.0.1:2019", text: $adminURLDraft)
+                    .loftField(height: 34)
+                    .frame(width: 220)
+                    .onSubmit { applyAdminURL() }
+                Button("Apply") { applyAdminURL() }
+                    .buttonStyle(LoftButtonStyle(role: .primary, compact: true))
+                    .disabled(adminURLDraft == viewModel.config.caddy.adminURL)
+            }
+        }
+    }
+
+    var formatExampleText: String {
+        switch viewModel.config.ui.menuBarFormat {
+        case .iconOnly: "[Icon]"
+        case .count: "3"
+        case .countAndMemory: "3 · 412 MB"
+        }
+    }
+
+    var liveMenuLabel: String {
+        let trimmed = viewModel.menuBarTitle.trimmingCharacters(in: .whitespaces)
+        return trimmed.isEmpty ? "icon" : trimmed
+    }
+
+    func loginDetailText(mismatch: Bool) -> String {
+        if let loginFeedback { return loginFeedback }
+        if mismatch && loginStatus != .unsupportedInDevBuild {
+            return "Status: \(loginStatus.rawValue) (differs from saved config)"
+        }
+        return "Status: \(loginStatus.rawValue)"
+    }
+
+    func syncLocalState() {
+        adminURLDraft = viewModel.config.caddy.adminURL
+        loginStatus = LoginItemService.shared.currentStatus()
+        symlinkState = LoginItemService.installedCLISymlinkState()
+    }
+
+    func toggleLaunchAtLogin(_ enabled: Bool) {
+        loginFeedback = nil
+        switch LoginItemService.shared.apply(enabled: enabled) {
+        case let .success(status):
+            loginStatus = status
+            let targetPref = (status == .enabled || status == .requiresApproval)
+            var next = viewModel.config
+            next.ui.launchAtLogin = targetPref
+            if let err = viewModel.saveConfig(next) {
+                loginFeedback = "System updated (\(status.rawValue)), config save failed: \(err)"
+            }
+        case let .failure(err):
+            loginStatus = LoginItemService.shared.currentStatus()
+            loginFeedback = err.message
+        }
+    }
+
+    func installSymlink() {
+        symlinkFeedback = nil
+        switch LoginItemService.installCLISymlink() {
+        case .success:
+            symlinkState = LoginItemService.installedCLISymlinkState()
+        case let .failure(err):
+            symlinkFeedback = err.message
+            symlinkState = LoginItemService.installedCLISymlinkState()
+        }
+    }
+
+    func applyAdminURL() {
+        var next = viewModel.config
+        next.caddy.adminURL = adminURLDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        caddyURLError = viewModel.saveConfig(next)
+    }
+
+    func chooseProjectFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Add Root"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let path = url.path
+        mutateConfig { cfg in
+            if !cfg.ownership.projectRoots.contains(path) {
+                cfg.ownership.projectRoots.append(path)
+            }
+        }
+    }
+
+    func mutateConfig(_ transform: (inout LoftConfig) -> Void) {
+        var next = viewModel.config
+        transform(&next)
+        _ = viewModel.saveConfig(next)
+    }
+}

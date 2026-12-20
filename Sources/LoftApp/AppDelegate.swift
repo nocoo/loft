@@ -1,22 +1,20 @@
 import AppKit
-import Combine
 import LoftCore
 import SwiftUI
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSWindowDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let paths: ConfigPaths
     private let context: CLIRuntimeContext
     private let viewModel: LoftViewModel
-    private var statusItem: NSStatusItem?
-    private let popover = NSPopover()
-    private var windowController: NSWindowController?
-    private var socketServer: ControlSocketServer?
-    private var pollingTask: Task<Void, Never>?
-    private let windowRouter = MainWindowRouter()
+    private let router = WorkspaceRouter()
+    private var menuBarController: MenuBarPanelController?
+    private var mainWindowController: MainWindowController?
     private var saveWindowController: NSWindowController?
     private var saveWindowGroupKey: String?
     private var saveWindowHasEdits = false
+    private var socketServer: ControlSocketServer?
+    private var pollingTask: Task<Void, Never>?
 
     override init() {
         let resolvedPaths = (try? ConfigPaths.resolve())
@@ -50,8 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         viewModel.onAlertTriggered = { alert in
             NotificationService.shared.deliver(alert: alert)
         }
-        setupStatusItem()
-        setupPopover()
+        setupMenuBar()
         startControlSocket()
         startAutoStartServices()
         startPollingLoop()
@@ -93,116 +90,113 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
 
     func applicationWillTerminate(_ notification: Notification) {
         pollingTask?.cancel()
+        menuBarController?.dismiss()
         socketServer?.stop()
     }
 
-    private func setupStatusItem() {
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        if let button = item.button {
-            button.image = NSImage(systemSymbolName: "square.stack.3d.up.fill", accessibilityDescription: "Loft")
-            button.image?.isTemplate = true
-            button.target = self
-            button.action = #selector(togglePopover)
-        }
-        self.statusItem = item
-        updateStatusBarTitle()
+    private func setupMenuBar() {
+        menuBarController = MenuBarPanelController(
+            onVisibilityChanged: { [weak self] visible in
+                guard let self else { return }
+                self.viewModel.isPopoverVisible = visible
+                if visible {
+                    Task { await self.viewModel.refreshNow(forceLaunchd: true) }
+                } else {
+                    self.releaseIdleResourcesIfNeeded()
+                }
+            },
+            content: { [weak self] in
+                guard let self else { return nil }
+                return MenuBarPanelView(viewModel: self.viewModel) { [weak self] action in
+                    self?.handleMenuAction(action)
+                }
+            }
+        )
+        syncStatusBarAppearance()
         observeStatusBarUpdates()
+    }
+
+    private func handleMenuAction(_ action: MenuPanelAction) {
+        menuBarController?.dismiss()
+        switch action {
+        case let .openWorkspace(tab):
+            openMainWindow(tab: tab)
+        case .openAddService:
+            router.selectedTab = .services
+            router.showAddServiceSheet = true
+            openMainWindow(tab: .services)
+        case let .openServiceLogs(svc):
+            router.selectedServiceID = svc.id
+            openMainWindow(tab: .services)
+        case let .saveGroup(group):
+            openSaveServiceWindow(for: group)
+        case .quit:
+            NSApp.terminate(nil)
+        }
     }
 
     private func observeStatusBarUpdates() {
         withObservationTracking {
             _ = viewModel.menuBarTitle
             _ = viewModel.hasCriticalAlert
+            _ = viewModel.hasWarningAlert
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                self.updateStatusBarTitle()
+                self.syncStatusBarAppearance()
                 self.observeStatusBarUpdates()
             }
         }
     }
 
-    private func setupPopover() {
-        popover.contentSize = NSSize(width: 420, height: 640)
-        popover.animates = true
-        popover.behavior = .transient
-        popover.delegate = self
-        let root = PopoverView(
-            viewModel: viewModel,
-            onOpenMainWindow: { [weak self] tab in self?.openMainWindow(tab: tab) },
-            onOpenAddService: { [weak self] in
-                self?.windowRouter.selectedTab = .services
-                self?.windowRouter.showAddServiceSheet = true
-                self?.openMainWindow(tab: .services)
-            },
-            onOpenServiceLogs: { [weak self] svc in
-                self?.windowRouter.selectedServiceID = svc.id
-                self?.openMainWindow(tab: .services)
-            },
-            onSaveGroup: { [weak self] group in self?.openSaveServiceWindow(for: group) }
+    private func syncStatusBarAppearance() {
+        menuBarController?.updateStatus(
+            title: viewModel.menuBarTitle,
+            critical: viewModel.hasCriticalAlert,
+            warning: viewModel.hasWarningAlert
         )
-        popover.contentViewController = NSHostingController(rootView: root)
     }
 
-    @objc private func togglePopover() {
-        guard let button = statusItem?.button else { return }
-        if popover.isShown {
-            popover.performClose(nil)
-        } else {
-            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-            NSApp.activate(ignoringOtherApps: true)
-        }
-    }
-
-    func popoverWillShow(_ notification: Notification) {
-        viewModel.isPopoverVisible = true
-        Task { await viewModel.refreshNow(forceLaunchd: true) }
-    }
-
-    func popoverDidClose(_ notification: Notification) {
-        viewModel.isPopoverVisible = false
-    }
-
-    func openMainWindow(tab: MainWindowTab) {
-        windowRouter.selectedTab = tab
-        if popover.isShown { popover.performClose(nil) }
-        if let wc = windowController {
-            wc.showWindow(nil)
-            NSApp.activate(ignoringOtherApps: true)
+    func openMainWindow(tab: WorkspaceTab) {
+        router.selectedTab = tab
+        menuBarController?.dismiss()
+        if let mainWindowController {
+            mainWindowController.show()
             return
         }
-        let host = NSHostingController(
-            rootView: MainWindowView(viewModel: viewModel, router: windowRouter) { [weak self] group in
-                self?.openSaveServiceWindow(for: group)
+        let root = MainWindowRootView(viewModel: viewModel, router: router) { [weak self] group in
+            self?.openSaveServiceWindow(for: group)
+        }
+        let controller = MainWindowController(
+            content: root,
+            onBecomeKey: { [weak self] in
+                guard let self else { return }
+                Task { await self.viewModel.refreshNow(forceLaunchd: true) }
+            },
+            onClose: { [weak self] in
+                guard let self else { return }
+                self.viewModel.isMainWindowVisible = false
+                self.mainWindowController = nil
+                self.restoreAccessoryModeIfNoWindows()
+                self.releaseIdleResourcesIfNeeded()
             }
         )
-        let window = NSWindow(contentViewController: host)
-        window.title = "Loft"
-        window.titleVisibility = .hidden
-        window.titlebarAppearsTransparent = true
-        window.styleMask.insert(.fullSizeContentView)
-        window.toolbarStyle = .unified
-        window.setContentSize(NSSize(width: 980, height: 640))
-        window.minSize = NSSize(width: 840, height: 540)
-        window.delegate = self
-        let wc = NSWindowController(window: window)
-        self.windowController = wc
+        mainWindowController = controller
         viewModel.isMainWindowVisible = true
-        wc.showWindow(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        controller.show()
     }
 
     func openSaveServiceWindow(for group: ServiceGroup) {
-        if popover.isShown { popover.performClose(nil) }
+        menuBarController?.dismiss()
         if let existingWC = saveWindowController, let existingWindow = existingWC.window, existingWindow.isVisible {
             if saveWindowGroupKey == group.projectKey {
                 existingWC.showWindow(nil)
-                NSApp.activate(ignoringOtherApps: true)
+                NSApp.activate()
                 return
             }
             if saveWindowHasEdits && !confirmDiscardSaveDraft(existingTitle: existingWindow.title) {
                 existingWC.showWindow(nil)
-                NSApp.activate(ignoringOtherApps: true)
+                NSApp.activate()
                 return
             }
             existingWC.close()
@@ -224,16 +218,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             onClose: { [weak self, weak window] in
                 guard let self, let window, self.saveWindowController?.window === window else { return }
                 self.saveWindowController?.close()
-                self.saveWindowController = nil
-                self.saveWindowGroupKey = nil
-                self.saveWindowHasEdits = false
             }
         )
         window.contentViewController = NSHostingController(rootView: root)
+        window.center()
         let wc = NSWindowController(window: window)
-        self.saveWindowController = wc
+        saveWindowController = wc
+        NSApp.setActivationPolicy(.regular)
+        if NSApp.mainMenu == nil { NSApp.mainMenu = MainWindowController.workspaceMenu() }
         wc.showWindow(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.activate()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard (notification.object as? NSWindow) === saveWindowController?.window else { return }
+        saveWindowController?.contentViewController = nil
+        saveWindowController = nil
+        saveWindowGroupKey = nil
+        saveWindowHasEdits = false
+        restoreAccessoryModeIfNoWindows()
+        releaseIdleResourcesIfNeeded()
+    }
+
+    private func restoreAccessoryModeIfNoWindows() {
+        guard mainWindowController == nil, saveWindowController == nil else { return }
+        NSApp.mainMenu = nil
+        NSApp.setActivationPolicy(.accessory)
+    }
+
+    private func releaseIdleResourcesIfNeeded() {
+        guard mainWindowController == nil,
+              saveWindowController == nil,
+              menuBarController?.isVisible != true else { return }
+        LogoImageCache.shared.clear()
     }
 
     private func confirmDiscardSaveDraft(existingTitle: String) -> Bool {
@@ -245,21 +262,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         return alert.runModal() == .alertFirstButtonReturn
     }
 
-    func windowWillClose(_ notification: Notification) {
-        let closing = notification.object as? NSWindow
-        if closing === saveWindowController?.window {
-            saveWindowController?.contentViewController = nil
-            saveWindowController = nil
-            saveWindowGroupKey = nil
-            saveWindowHasEdits = false
-            return
-        }
-        guard closing === windowController?.window else { return }
-        viewModel.isMainWindowVisible = false
-        windowController?.contentViewController = nil
-        windowController = nil
-    }
-
     private func startControlSocket() {
         let server = ControlSocketServer(paths: paths) { [weak self] request in
             guard let self else {
@@ -267,7 +269,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             }
             return await self.handleSocketRPC(request)
         }
-        self.socketServer = server
+        socketServer = server
         Task { try? await server.start() }
     }
 
@@ -315,21 +317,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         pollingTask = Task { [weak self] in
             while let self, !Task.isCancelled {
                 await self.viewModel.refreshNow()
-                self.updateStatusBarTitle()
+                self.syncStatusBarAppearance()
                 let delaySec = max(1, self.viewModel.activePollingIntervalSec)
                 try? await Task.sleep(nanoseconds: UInt64(delaySec) * 1_000_000_000)
             }
-        }
-    }
-
-    private func updateStatusBarTitle() {
-        guard let button = statusItem?.button else { return }
-        button.title = viewModel.menuBarTitle
-        if viewModel.hasCriticalAlert {
-            button.image = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: "Alert")
-        } else {
-            button.image = NSImage(systemSymbolName: "square.stack.3d.up.fill", accessibilityDescription: "Loft")
-            button.image?.isTemplate = true
         }
     }
 }

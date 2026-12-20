@@ -59,17 +59,19 @@ struct ServiceLogConsoleView: View {
     let service: ServiceDefinition
     @State private var logFilter = ""
     @State private var loader = ServiceLogLoader()
-    @FocusState private var isFilterFocused: Bool
+    @State private var copied = false
+    @FocusState private var filterFocused: Bool
 
     var body: some View {
-        LoftBentoCard(padding: 10) {
-            VStack(alignment: .leading, spacing: 8) {
-                logHeaderToolbar
-                consoleBody
-            }
+        VStack(alignment: .leading, spacing: 10) {
+            toolbar
+            consoleSurface
         }
+        .padding(14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .loftSurface()
         .background(
-            Button { isFilterFocused = true } label: { EmptyView() }
+            Button { filterFocused = true } label: { EmptyView() }
                 .frame(width: 0, height: 0)
                 .opacity(0)
                 .keyboardShortcut("f", modifiers: .command)
@@ -80,6 +82,7 @@ struct ServiceLogConsoleView: View {
         }
         .onChange(of: service.id) { _, _ in
             logFilter = ""
+            copied = false
             loader.reload(serviceID: service.id, isLaunchd: service.mode == .launchd, clearExisting: true)
         }
         .onChange(of: service.mode) { _, _ in
@@ -87,83 +90,70 @@ struct ServiceLogConsoleView: View {
         }
     }
 
-    private var logHeaderToolbar: some View {
-        let copyTitle = logFilter.trimmingCharacters(in: .whitespaces).isEmpty ? "Copy All" : "Copy Filtered"
-        return ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8) {
-                Text("Log Tail")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(LoftTheme.inkPrimary)
-                LoftMetaPill(text: "\(filteredLogs.count) lines")
-                Spacer()
-                filterTextField.frame(width: 170)
-                Button(copyTitle) { copyLogs() }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(filteredLogs.isEmpty)
-                Button("Reload") {
+    private var toolbar: some View {
+        let copyTitle = copied
+            ? "Copied"
+            : (logFilter.trimmingCharacters(in: .whitespaces).isEmpty ? "Copy All" : "Copy Filtered")
+        return HStack(spacing: 8) {
+            Text("Log Tail")
+                .font(LoftPalette.heading)
+            StatusPill(text: "\(filteredLogs.count) lines", tint: LoftPalette.accent)
+            Spacer()
+            LoftSearchField(
+                placeholder: "Filter logs…",
+                text: $logFilter,
+                height: 30,
+                isFocused: $filterFocused
+            )
+            .frame(maxWidth: 210)
+            Button(copyTitle) { copyLogs() }
+                .buttonStyle(LoftButtonStyle(role: .secondary, compact: true, horizontalPadding: 11))
+                .disabled(filteredLogs.isEmpty)
+            ToolbarAction(
+                title: "Reload Logs",
+                symbol: "arrow.clockwise",
+                feedback: { ToolbarFeedback(symbol: "arrow.clockwise", color: LoftPalette.accent, spins: true) },
+                action: {
                     loader.reload(serviceID: service.id, isLaunchd: service.mode == .launchd, clearExisting: false)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            }
-            VStack(spacing: 6) {
-                HStack(spacing: 6) {
-                    Text("Log Tail").font(.system(size: 12, weight: .semibold))
-                    LoftMetaPill(text: "\(filteredLogs.count)")
-                    Spacer()
-                    Button(copyTitle) { copyLogs() }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .disabled(filteredLogs.isEmpty)
-                    LoftGhostIconButton(systemImage: "arrow.clockwise", help: "Reload Logs") {
-                        loader.reload(serviceID: service.id, isLaunchd: service.mode == .launchd, clearExisting: false)
-                    }
-                }
-                filterTextField
-            }
+            )
         }
     }
 
-    private var filterTextField: some View {
-        TextField("Filter logs…", text: $logFilter)
-            .textFieldStyle(.roundedBorder)
-            .focused($isFilterFocused)
-            .onExitCommand {
-                if !logFilter.isEmpty { logFilter = "" }
-                isFilterFocused = false
-            }
-    }
-
-    private var consoleBody: some View {
+    private var consoleSurface: some View {
         Group {
             if let loadError = loader.logLoadError {
                 Text("Failed to read log: \(loadError)")
-                    .font(.system(size: 11.5, design: .monospaced))
+                    .font(LoftPalette.mono)
                     .foregroundStyle(Color(red: 0.99, green: 0.55, blue: 0.60))
-                    .padding(10)
+                    .padding(14)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if filteredLogs.isEmpty {
                 Text(loader.logLines.isEmpty ? "No log output captured yet." : "No lines match filter.")
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .foregroundStyle(Color(white: 0.65))
+                    .font(LoftPalette.mono)
+                    .foregroundStyle(Color(white: 0.62))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 2) {
+                    LazyVStack(alignment: .leading, spacing: 2.5) {
                         ForEach(Array(filteredLogs.enumerated()), id: \.offset) { _, line in
                             Text(line)
-                                .font(.system(size: 11, design: .monospaced))
+                                .font(.system(size: 11.5, design: .monospaced))
                                 .foregroundStyle(lineColor(line))
                                 .textSelection(.enabled)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(10)
+                    .padding(12)
                 }
+                .scrollBounceBehavior(.basedOnSize)
             }
         }
-        .background(LoftTheme.consoleSurface, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .background(LoftPalette.console, in: .rect(cornerRadius: 12, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(.white.opacity(0.08), lineWidth: 0.7)
+        }
         .frame(maxHeight: .infinity)
     }
 
@@ -176,16 +166,17 @@ struct ServiceLogConsoleView: View {
     private func lineColor(_ line: String) -> Color {
         let lower = line.lowercased()
         if lower.contains("error") || lower.contains("fatal") || lower.contains("panic") {
-            return Color(red: 0.99, green: 0.55, blue: 0.60)
+            return Color(red: 0.99, green: 0.56, blue: 0.62)
         }
         if lower.contains("warn") {
-            return Color(red: 0.98, green: 0.80, blue: 0.35)
+            return Color(red: 0.99, green: 0.80, blue: 0.38)
         }
-        return Color(white: 0.88)
+        return Color(white: 0.90)
     }
 
     private func copyLogs() {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(filteredLogs.joined(separator: "\n"), forType: .string)
+        copied = true
     }
 }
