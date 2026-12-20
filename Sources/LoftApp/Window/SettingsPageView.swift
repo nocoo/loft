@@ -88,8 +88,21 @@ struct SettingsPageView: View {
                 symbol: "apple.logo"
             ) {
                 Toggle("Show macOS System Processes", isOn: Binding(
-                    get: { viewModel.config.scan.includeSystemPorts },
-                    set: { val in mutateConfig { $0.scan.includeSystemPorts = val } }
+                    get: { viewModel.showSystemProcesses },
+                    set: { val in viewModel.setShowSystemProcesses(val) }
+                ))
+                .toggleStyle(LoftToggleStyle())
+                .labelsHidden()
+            }
+            Divider()
+            PreferenceRow(
+                "Auto-Fetch hexly.ai Icons",
+                detail: "Sends GitHub owner/repo to hexly.ai during registration (manual Fetch Icon always available).",
+                symbol: "sparkles"
+            ) {
+                Toggle("Auto-Fetch hexly.ai Icons", isOn: Binding(
+                    get: { viewModel.config.ui.autoFetchHexlyIcons },
+                    set: { val in mutateConfig { $0.ui.autoFetchHexlyIcons = val } }
                 ))
                 .toggleStyle(LoftToggleStyle())
                 .labelsHidden()

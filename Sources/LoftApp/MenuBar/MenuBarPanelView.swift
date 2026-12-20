@@ -138,19 +138,21 @@ struct MenuBarPanelView: View {
             inlineBanner(text: err, symbol: "xmark.octagon.fill", tint: LoftPalette.danger) {
                 viewModel.dismissActionError()
             }
+        } else if let preview = viewModel.cleanPreviewResult, preview.totalCandidates > 0 {
+            cleanConfirmRow(candidates: preview.totalCandidates)
+        } else if let alert = viewModel.featuredAlert, alert.severity != .info {
+            let tint = alert.severity == .critical ? LoftPalette.danger : LoftPalette.caution
+            alertBannerButton(alert: alert, tint: tint)
         } else if let notice = viewModel.actionNotice {
             inlineBanner(text: notice, symbol: "checkmark.circle.fill", tint: LoftPalette.success) {
                 viewModel.dismissActionNotice()
             }
-        } else if let preview = viewModel.cleanPreviewResult, preview.totalCandidates > 0 {
-            cleanConfirmRow(candidates: preview.totalCandidates)
         } else if let notice = viewModel.cleanStatusNotice {
             inlineBanner(text: notice, symbol: "checkmark.circle.fill", tint: LoftPalette.success) {
                 viewModel.dismissCleanPreview()
             }
         } else if let alert = viewModel.featuredAlert {
-            let tint = alert.severity == .critical ? LoftPalette.danger : LoftPalette.caution
-            alertBannerButton(alert: alert, tint: tint)
+            alertBannerButton(alert: alert, tint: LoftPalette.caution)
         }
     }
 
@@ -178,9 +180,12 @@ struct MenuBarPanelView: View {
                         (.uptimeDesc, "Uptime")
                     ],
                     selection: sortBinding,
-                    width: 112,
+                    width: 108,
                     compact: true
                 )
+                SortDirectionButton(ascending: viewModel.sortAscending, height: 30) {
+                    viewModel.toggleSort(by: viewModel.sortOrder)
+                }
                 if display.hiddenSystemCount > 0 || viewModel.showSystemProcesses {
                     systemFilterButton(hiddenCount: display.hiddenSystemCount)
                 }
@@ -203,7 +208,7 @@ struct MenuBarPanelView: View {
         let active = viewModel.showSystemProcesses
         let title = active ? "System On" : "System (\(hiddenCount))"
         return Button {
-            viewModel.showSystemProcesses.toggle()
+            viewModel.setShowSystemProcesses(!viewModel.showSystemProcesses)
         } label: {
             Text(title)
                 .font(.system(size: 11.5, weight: .medium).monospacedDigit())
@@ -233,7 +238,7 @@ struct MenuBarPanelView: View {
                     active: viewModel.sortOrder == .importance || viewModel.sortOrder == .nameAsc,
                     ascending: viewModel.sortAscending,
                     alignment: .leading
-                ) { viewModel.toggleSort(by: .importance) }
+                ) { viewModel.toggleSort(by: viewModel.sortOrder == .nameAsc ? .nameAsc : .importance) }
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                 SortableColumnHeader(

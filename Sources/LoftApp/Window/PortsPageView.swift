@@ -204,6 +204,9 @@ struct PortsPageView: View {
                     width: 132,
                     compact: true
                 )
+                SortDirectionButton(ascending: viewModel.sortAscending, height: 30) {
+                    viewModel.toggleSort(by: viewModel.sortOrder)
+                }
                 if display.hiddenSystemCount > 0 || viewModel.showSystemProcesses {
                     systemToggleButton(hiddenCount: display.hiddenSystemCount)
                 }
@@ -216,7 +219,7 @@ struct PortsPageView: View {
         let active = viewModel.showSystemProcesses
         let title = active ? "Hide System" : "Show System (\(hiddenCount))"
         return Button {
-            viewModel.showSystemProcesses.toggle()
+            viewModel.setShowSystemProcesses(!viewModel.showSystemProcesses)
         } label: {
             Label(title, systemImage: active ? "eye.slash" : "eye")
                 .font(.system(size: 12, weight: .medium).monospacedDigit())
@@ -257,7 +260,7 @@ private extension PortsPageView {
                 active: viewModel.sortOrder == .importance || viewModel.sortOrder == .nameAsc,
                 ascending: viewModel.sortAscending,
                 alignment: .leading
-            ) { viewModel.toggleSort(by: .importance) }
+            ) { viewModel.toggleSort(by: viewModel.sortOrder == .nameAsc ? .nameAsc : .importance) }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
             SortableColumnHeader(

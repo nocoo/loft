@@ -66,14 +66,13 @@ struct ServiceDetailInspector: View {
     }
 
     private func detailHeader(status: ServiceStatusStyle) -> some View {
-        HStack(spacing: 12) {
+        HStack(alignment: .top, spacing: 12) {
             GroupIconView(descriptor: iconDescriptor, size: 40)
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 7) {
+            VStack(alignment: .leading, spacing: 5) {
+                LoftFlowLayout(horizontalSpacing: 7, verticalSpacing: 4) {
                     Text(service.name)
                         .font(.system(size: 18, weight: .bold))
-                        .lineLimit(2)
-                        .layoutPriority(1)
+                        .fixedSize(horizontal: false, vertical: true)
                     StatusPill(
                         text: service.mode == .launchd ? "LaunchAgent" : "Mode A",
                         tint: service.mode == .launchd ? LoftPalette.sapphire : LoftPalette.accent
@@ -83,6 +82,7 @@ struct ServiceDetailInspector: View {
                 Text("id:\(service.id)")
                     .font(LoftPalette.mono)
                     .foregroundStyle(LoftPalette.detail)
+                    .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
             }
             Spacer(minLength: 8)
@@ -248,7 +248,7 @@ struct ServiceDetailInspector: View {
                 .padding(.top, 2)
             VStack(alignment: .leading, spacing: 6) {
                 if !service.expectedPorts.isEmpty || service.autoStartWithLoft {
-                    HStack(spacing: 6) {
+                    LoftFlowLayout(horizontalSpacing: 6, verticalSpacing: 5) {
                         ForEach(service.expectedPorts, id: \.self) { port in
                             Text(":\(port)")
                                 .font(.system(size: 11, weight: .medium, design: .monospaced))

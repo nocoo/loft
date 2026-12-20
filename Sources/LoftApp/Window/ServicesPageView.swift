@@ -152,26 +152,32 @@ struct ServicesPageView: View {
         return Button {
             selectedServiceID = svc.id
         } label: {
-            HStack(spacing: 9) {
+            HStack(alignment: .top, spacing: 9) {
                 GroupIconView(descriptor: iconDesc, size: 28)
-                VStack(alignment: .leading, spacing: 2) {
+                    .padding(.top, 1)
+                VStack(alignment: .leading, spacing: 3) {
                     Text(svc.name)
                         .font(.system(size: 13, weight: selected ? .semibold : .medium))
-                        .lineLimit(1)
-                        .layoutPriority(1)
-                    Text(serviceRowSubtitle(svc: svc, matched: matched))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .multilineTextAlignment(.leading)
+                    Text(svc.id)
                         .font(.system(size: 10.5, design: .monospaced))
                         .foregroundStyle(LoftPalette.muted)
-                        .lineLimit(1)
+                        .fixedSize(horizontal: false, vertical: true)
+                    serviceRowBadges(svc: svc, matched: matched)
                 }
                 Spacer(minLength: 4)
-                Circle()
-                    .fill(status.tint)
-                    .frame(width: 7, height: 7)
-                StatusPill(
-                    text: svc.mode == .launchd ? "Launchd" : "Loft",
-                    tint: svc.mode == .launchd ? LoftPalette.sapphire : LoftPalette.accent
-                )
+                VStack(alignment: .trailing, spacing: 5) {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(status.tint)
+                            .frame(width: 7, height: 7)
+                        StatusPill(
+                            text: svc.mode == .launchd ? "Launchd" : "Loft",
+                            tint: svc.mode == .launchd ? LoftPalette.sapphire : LoftPalette.accent
+                        )
+                    }
+                }
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
@@ -191,15 +197,27 @@ struct ServicesPageView: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private func serviceRowSubtitle(svc: ServiceDefinition, matched: ServiceGroup?) -> String {
-        var parts = [svc.id]
-        if let port = matched?.listeningSockets.first?.port ?? svc.expectedPorts.first {
-            parts.append(":\(port)")
+    @ViewBuilder
+    private func serviceRowBadges(svc: ServiceDefinition, matched: ServiceGroup?) -> some View {
+        let port = matched?.listeningSockets.first?.port ?? svc.expectedPorts.first
+        let mem = matched?.totalFootprintBytes ?? 0
+        if port != nil || mem > 0 {
+            LoftFlowLayout(horizontalSpacing: 5, verticalSpacing: 3) {
+                if let port {
+                    Text(":\(port)")
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .foregroundStyle(LoftPalette.detail)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(LoftPalette.inset.opacity(0.72), in: Capsule())
+                }
+                if mem > 0 {
+                    Text(CLIJSON.formatBytes(mem))
+                        .font(.system(size: 10, weight: .medium).monospacedDigit())
+                        .foregroundStyle(LoftPalette.detail)
+                }
+            }
         }
-        if let mem = matched?.totalFootprintBytes, mem > 0 {
-            parts.append(CLIJSON.formatBytes(mem))
-        }
-        return parts.joined(separator: " · ")
     }
 
     @ViewBuilder
@@ -260,8 +278,8 @@ struct ServicesPageView: View {
         let rg = matchedGroup(for: rhs.id)
         switch listSort {
         case .priority:
-            let lr = priorityRank(for: lg?.serviceState)
-            let rr = priorityRank(for: rg?.serviceState)
+            let lr = priorityRank(for: lg)
+            let rr = priorityRank(for: rg)
             if lr != rr { return lr < rr ? .orderedAscending : .orderedDescending }
             let lm = lg?.totalFootprintBytes ?? 0
             let rm = rg?.totalFootprintBytes ?? 0
@@ -282,12 +300,16 @@ struct ServicesPageView: View {
         }
     }
 
-    private func priorityRank(for state: ServiceRuntimeState?) -> Int {
-        switch state {
-        case .portConflict, .ambiguous: 0
-        case .runningManaged: 1
-        case .runningExternal: 2
-        case .stopped, nil: 3
+    private func priorityRank(for group: ServiceGroup?) -> Int {
+        if let severity = viewModel.activeAlertSeverity(for: group) {
+            if severity == .critical { return 0 }
+            if severity == .warning { return 1 }
+        }
+        switch group?.serviceState {
+        case .portConflict, .ambiguous: return 2
+        case .runningManaged: return 3
+        case .runningExternal: return 4
+        case .stopped, nil: return 5
         }
     }
 }

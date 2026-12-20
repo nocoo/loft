@@ -158,7 +158,7 @@ struct MainWindowRootView: View {
             Label(message, systemImage: symbol)
                 .foregroundStyle(tint)
                 .textSelection(.enabled)
-                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
             Spacer()
             Button("Dismiss", systemImage: "xmark.circle.fill", action: action)
                 .labelStyle(.iconOnly)

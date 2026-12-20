@@ -61,17 +61,23 @@ struct ModeTransitionSheetView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             headerSection
-            if kind == .promote {
-                promoteBody
-            } else {
-                demoteBody
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if kind == .promote {
+                        promoteBody
+                    } else {
+                        demoteBody
+                    }
+                    if let err = localError {
+                        Label(err, systemImage: "exclamationmark.triangle.fill")
+                            .font(LoftPalette.caption)
+                            .foregroundStyle(LoftPalette.danger)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             }
-            if let err = localError {
-                Label(err, systemImage: "exclamationmark.triangle.fill")
-                    .font(LoftPalette.caption)
-                    .foregroundStyle(LoftPalette.danger)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            .frame(maxHeight: 420)
+            .scrollBounceBehavior(.basedOnSize)
             footerButtons
         }
         .padding(22)

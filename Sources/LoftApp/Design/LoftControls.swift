@@ -205,14 +205,15 @@ struct LoftSelectMenu<Value: Hashable>: View {
                 Text(currentTitle)
                     .font(.system(size: compact ? 12 : 13, weight: .medium))
                     .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .multilineTextAlignment(.leading)
                 Spacer(minLength: 4)
                 Image(systemName: "chevron.up.chevron.down")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(LoftPalette.detail)
             }
             .padding(.horizontal, 11)
+            .padding(.vertical, 5)
             .frame(maxWidth: width ?? .infinity, minHeight: height)
             .background(
                 LoftPalette.inset.opacity(hovered ? 0.95 : 0.78),
@@ -227,6 +228,7 @@ struct LoftSelectMenu<Value: Hashable>: View {
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .frame(width: width)
+        .help(currentTitle)
         .accessibilityLabel(title)
         .accessibilityValue(currentTitle)
         .onHover { hovered = $0 }
@@ -386,5 +388,29 @@ struct SortableColumnHeader: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Sort by \(title)")
+    }
+}
+
+struct SortDirectionButton: View {
+    let ascending: Bool
+    var height: CGFloat = 30
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: ascending ? "arrow.up" : "arrow.down")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(LoftPalette.detail)
+                .frame(width: height, height: height)
+                .background(LoftPalette.inset.opacity(0.8), in: .rect(cornerRadius: 10, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(LoftPalette.edge, lineWidth: 0.7)
+                }
+                .contentShape(.rect(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(PressFeedback())
+        .help(ascending ? "Ascending order (click to reverse)" : "Descending order (click to reverse)")
+        .accessibilityLabel(ascending ? "Sort Ascending" : "Sort Descending")
     }
 }

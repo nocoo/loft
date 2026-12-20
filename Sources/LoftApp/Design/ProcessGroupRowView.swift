@@ -10,8 +10,11 @@ struct ProcessGroupRowView: View {
     let onSaveGroup: (ServiceGroup) -> Void
 
     @State private var hovered = false
-    @State private var isRegistering = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var isRegistering: Bool {
+        viewModel.registeringGroups.contains(group.projectKey)
+    }
 
     private var isExpanded: Bool {
         viewModel.expandedGroupKeys.contains(group.projectKey)
@@ -49,12 +52,10 @@ struct ProcessGroupRowView: View {
         HStack(alignment: .center, spacing: 10) {
             GroupIconView(descriptor: group.logo, size: 28)
             VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
+                LoftFlowLayout(horizontalSpacing: 6, verticalSpacing: 3) {
                     Text(group.title)
                         .font(.system(size: 13, weight: .semibold))
-                        .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
-                        .layoutPriority(1)
                     serviceModeBadge
                 }
                 subtitleStrip
@@ -94,12 +95,12 @@ struct ProcessGroupRowView: View {
         let isStopping = viewModel.stoppingTargets.contains(group.projectKey)
         return HStack(spacing: 4) {
             if group.serviceDefinition == nil && group.section == .dev && !group.trees.isEmpty {
+                let multiTree = group.trees.count > 1
                 Button {
-                    guard !isRegistering else { return }
-                    isRegistering = true
-                    Task {
-                        _ = await viewModel.quickRegisterGroup(group)
-                        isRegistering = false
+                    if multiTree {
+                        onSaveGroup(group)
+                    } else {
+                        Task { _ = await viewModel.quickRegisterGroup(group) }
                     }
                 } label: {
                     Image(systemName: isRegistering ? "hourglass" : "bookmark.fill")
@@ -112,7 +113,7 @@ struct ProcessGroupRowView: View {
                 }
                 .buttonStyle(PressFeedback())
                 .disabled(isRegistering)
-                .help("1-Click Register as Managed Service (auto hexly.ai icon)")
+                .help(multiTree ? "Choose Process Tree & Register Service…" : "1-Click Register as Managed Service")
                 .accessibilityLabel("Quick Register \(group.title)")
             }
             if let spec = primaryQuickAction(isStopping: isStopping) {
@@ -176,10 +177,14 @@ struct ProcessGroupRowView: View {
             if let svc = group.serviceDefinition {
                 serviceMenuItems(svc: svc, status: status, isStopping: isStopping)
             } else if group.section == .dev {
-                Button("1-Click Register Service") {
-                    Task { _ = await viewModel.quickRegisterGroup(group) }
+                if group.trees.count == 1 {
+                    Button("1-Click Register Service") {
+                        Task { _ = await viewModel.quickRegisterGroup(group) }
+                    }
+                    .disabled(isRegistering)
                 }
                 Button("Register with Options…") { onSaveGroup(group) }
+                    .disabled(isRegistering)
                 Button("Stop Process Tree") { Task { await viewModel.stopGroup(group) } }
                     .disabled(isStopping)
             }
@@ -264,14 +269,13 @@ private extension ProcessGroupRowView {
     }
 
     var subtitleStrip: some View {
-        HStack(spacing: 6) {
+        LoftFlowLayout(horizontalSpacing: 6, verticalSpacing: 4) {
             if group.serviceDefinition == nil,
                let origin = group.trees.first?.origin,
                origin.kind != .unknown {
                 Text(origin.label)
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(LoftPalette.detail)
-                    .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 1.5)
@@ -299,15 +303,16 @@ private extension ProcessGroupRowView {
                 Text("\(route.host)\(extra)")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(LoftPalette.accent)
-                    .lineLimit(1)
                     .fixedSize(horizontal: false, vertical: true)
+                    .multilineTextAlignment(.leading)
             }
             .help(urlStr)
         } else {
             Text("\(route.host)\(extra)")
                 .font(.system(size: 11))
                 .foregroundStyle(LoftPalette.muted)
-                .lineLimit(1)
+                .fixedSize(horizontal: false, vertical: true)
+                .multilineTextAlignment(.leading)
         }
     }
 

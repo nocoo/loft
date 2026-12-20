@@ -291,8 +291,10 @@ struct CaddyPageView: View {
             return 2
         }
     }
+}
 
-    private func sortedRoutes(_ routes: [CaddyRoute], activePorts: Set<Int>) -> [CaddyRoute] {
+private extension CaddyPageView {
+    func sortedRoutes(_ routes: [CaddyRoute], activePorts: Set<Int>) -> [CaddyRoute] {
         routes.sorted { lhs, rhs in
             let asc = sortAscending
             switch sortColumn {
@@ -300,28 +302,38 @@ struct CaddyPageView: View {
                 let lRank = priorityRank(for: lhs, activePorts: activePorts)
                 let rRank = priorityRank(for: rhs, activePorts: activePorts)
                 if lRank != rRank { return asc ? lRank < rRank : lRank > rRank }
-                return lhs.host.localizedCaseInsensitiveCompare(rhs.host) == .orderedAscending
+                return stableRouteTieBreak(lhs, rhs)
             case .host:
                 let cmp = lhs.host.localizedCaseInsensitiveCompare(rhs.host)
                 if cmp != .orderedSame { return asc ? cmp == .orderedAscending : cmp == .orderedDescending }
-                return lhs.upstreamDial < rhs.upstreamDial
+                return stableRouteTieBreak(lhs, rhs)
             case .upstream:
                 let lPort = lhs.upstreamPort ?? Int.max
                 let rPort = rhs.upstreamPort ?? Int.max
                 if lPort != rPort { return asc ? lPort < rPort : lPort > rPort }
                 let cmp = lhs.upstreamDial.localizedCaseInsensitiveCompare(rhs.upstreamDial)
                 if cmp != .orderedSame { return asc ? cmp == .orderedAscending : cmp == .orderedDescending }
-                return lhs.host < rhs.host
+                return stableRouteTieBreak(lhs, rhs)
             case .proto:
                 let lProto = lhs.routeProtocol.rawValue
                 let rProto = rhs.routeProtocol.rawValue
                 if lProto != rProto { return asc ? lProto < rProto : lProto > rProto }
-                return lhs.host < rhs.host
+                return stableRouteTieBreak(lhs, rhs)
             }
         }
     }
 
-    private func upstreamState(for route: CaddyRoute, activePorts: Set<Int>) -> (label: String, tint: Color) {
+    func stableRouteTieBreak(_ lhs: CaddyRoute, _ rhs: CaddyRoute) -> Bool {
+        let hostCmp = lhs.host.localizedCaseInsensitiveCompare(rhs.host)
+        if hostCmp != .orderedSame { return hostCmp == .orderedAscending }
+        if lhs.upstreamDial != rhs.upstreamDial { return lhs.upstreamDial < rhs.upstreamDial }
+        if lhs.routeProtocol.rawValue != rhs.routeProtocol.rawValue {
+            return lhs.routeProtocol.rawValue < rhs.routeProtocol.rawValue
+        }
+        return lhs.serverName < rhs.serverName
+    }
+
+    func upstreamState(for route: CaddyRoute, activePorts: Set<Int>) -> (label: String, tint: Color) {
         guard let port = route.upstreamPort else { return ("Unparsed", LoftPalette.muted) }
         switch route.scope {
         case .remote:
@@ -333,7 +345,7 @@ struct CaddyPageView: View {
         }
     }
 
-    private func statusInfo(caddy: CaddyStatus) -> (label: String, tint: Color) {
+    func statusInfo(caddy: CaddyStatus) -> (label: String, tint: Color) {
         guard viewModel.config.caddy.enabled else { return ("Disabled", LoftPalette.muted) }
         switch viewModel.telemetryReadiness {
         case .loading: return ("Checking…", LoftPalette.accent)
@@ -344,7 +356,7 @@ struct CaddyPageView: View {
         }
     }
 
-    private func filteredRoutes(_ routes: [CaddyRoute]) -> [CaddyRoute] {
+    func filteredRoutes(_ routes: [CaddyRoute]) -> [CaddyRoute] {
         let query = routeQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !query.isEmpty else { return routes }
         return routes.filter {
