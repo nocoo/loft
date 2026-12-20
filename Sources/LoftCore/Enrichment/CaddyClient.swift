@@ -5,12 +5,25 @@ public protocol CaddyTransport: Sendable {
 }
 
 public struct URLSessionCaddyTransport: CaddyTransport {
+    private static let ephemeralSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        return URLSession(configuration: config)
+    }()
+
     public init() {}
 
     public func get(url: URL, timeoutSec: TimeInterval) async throws -> Data {
-        var req = URLRequest(url: url)
-        req.timeoutInterval = timeoutSec
-        let (data, response) = try await URLSession.shared.data(for: req)
+        var req = URLRequest(
+            url: url,
+            cachePolicy: .reloadIgnoringLocalAndRemoteCacheData,
+            timeoutInterval: timeoutSec
+        )
+        req.httpMethod = "GET"
+        let (data, response) = try await Self.ephemeralSession.data(for: req)
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw LoftError(code: .runtimeError, message: "Caddy Admin API HTTP \(http.statusCode)")
         }

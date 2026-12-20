@@ -167,6 +167,12 @@ public final class LaunchdInspector: @unchecked Sendable {
     }
 
     public func refresh(queryPrintForRunning: Bool = true) -> LaunchdSnapshot {
+        autoreleasepool {
+            refreshSnapshot(queryPrintForRunning: queryPrintForRunning)
+        }
+    }
+
+    private func refreshSnapshot(queryPrintForRunning: Bool) -> LaunchdSnapshot {
         let plistJobs = scanPlistFiles()
         guard case let .success(listResult) = executor.run(arguments: ["list"], timeoutSec: 2.0),
               listResult.exitCode == 0 else {

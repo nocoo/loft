@@ -1,4 +1,5 @@
 import AppKit
+import CoreGraphics
 import Foundation
 import LoftCore
 
@@ -6,10 +7,15 @@ import LoftCore
 final class LogoImageCache {
     static let shared = LogoImageCache()
 
-    private let maxEntries = 64
-    private let maxSide: CGFloat = 64
+    private let maxEntries = 32
+    private let pixelSide = 64
     private var entries: [String: NSImage] = [:]
     private var lruKeys: [String] = []
+
+    func clear() {
+        entries.removeAll(keepingCapacity: false)
+        lruKeys.removeAll(keepingCapacity: false)
+    }
 
     func image(for descriptor: LogoDescriptor) -> NSImage {
         let key = cacheKey(for: descriptor)
@@ -62,12 +68,26 @@ final class LogoImageCache {
     }
 
     private func downsampled(_ source: NSImage) -> NSImage {
-        let size = NSSize(width: maxSide, height: maxSide)
-        let target = NSImage(size: size)
-        target.lockFocus()
-        source.draw(in: NSRect(origin: .zero, size: size))
-        target.unlockFocus()
-        return target
+        var proposed = NSRect(x: 0, y: 0, width: pixelSide, height: pixelSide)
+        guard let cgSource = source.cgImage(forProposedRect: &proposed, context: nil, hints: nil) else {
+            return source
+        }
+        let space = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil,
+            width: pixelSide,
+            height: pixelSide,
+            bitsPerComponent: 8,
+            bytesPerRow: pixelSide * 4,
+            space: space,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return source
+        }
+        ctx.interpolationQuality = .high
+        ctx.draw(cgSource, in: CGRect(x: 0, y: 0, width: pixelSide, height: pixelSide))
+        guard let scaled = ctx.makeImage() else { return source }
+        return NSImage(cgImage: scaled, size: NSSize(width: 32, height: 32))
     }
 
     private func promote(key: String) {

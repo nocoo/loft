@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/build.sh — Assemble Loft.app bundle from SPM release binaries.
+# scripts/build.sh — Assemble arm64 Loft.app bundle from stripped SPM release binaries.
 # Usage:
 #   ./scripts/build.sh [--prebuilt-dir <dir>] [--sign "<identity>"] [--no-sign]
 
@@ -50,8 +50,8 @@ mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 if [[ -n "$PREBUILT_DIR" ]]; then
     BIN_DIR="$PREBUILT_DIR"
 else
-    swift build -c release --package-path "$PROJECT_DIR"
-    BIN_DIR="$(swift build -c release --package-path "$PROJECT_DIR" --show-bin-path)"
+    swift build -c release --arch arm64 -Xswiftc -Osize -Xlinker -dead_strip --package-path "$PROJECT_DIR"
+    BIN_DIR="$(swift build -c release --arch arm64 --package-path "$PROJECT_DIR" --show-bin-path)"
 fi
 
 APP_BIN="$BIN_DIR/LoftApp"
@@ -64,9 +64,38 @@ cp "$APP_BIN" "$MACOS_DIR/LoftApp"
 cp "$CLI_BIN" "$MACOS_DIR/loft"
 chmod +x "$MACOS_DIR/LoftApp" "$MACOS_DIR/loft"
 
-cp "$PROJECT_DIR/Sources/LoftApp/Resources/Info.plist" "$CONTENTS_DIR/Info.plist"
+if [[ -z "$PREBUILT_DIR" ]]; then
+    strip "$MACOS_DIR/LoftApp" "$MACOS_DIR/loft"
+fi
 
-if [[ "$NO_SIGN" -eq 0 && -n "$SIGN_IDENTITY" ]]; then
+swift "$SCRIPT_DIR/make-icon.swift" "$RESOURCES_DIR/AppIcon.icns"
+
+VERSION_STR="$(tr -d '[:space:]' < "$PROJECT_DIR/VERSION")"
+CLI_BANNER="$("$MACOS_DIR/loft" --version | tr -d '\r\n')"
+if [[ "$CLI_BANNER" != "loft ${VERSION_STR}" ]]; then
+    echo "ERROR: CLI version '${CLI_BANNER}' does not match VERSION '${VERSION_STR}'" >&2
+    exit 1
+fi
+
+cp "$PROJECT_DIR/Sources/LoftApp/Resources/Info.plist" "$CONTENTS_DIR/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION_STR}" "$CONTENTS_DIR/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${VERSION_STR}" "$CONTENTS_DIR/Info.plist"
+plutil -lint "$CONTENTS_DIR/Info.plist" >/dev/null
+
+if [[ "$NO_SIGN" -eq 0 ]]; then
+    if [[ "$SIGN_IDENTITY" == "-" ]]; then
+        echo "ERROR: ad-hoc '-' signing is forbidden; pass a valid certificate or --no-sign." >&2
+        exit 1
+    fi
+    if [[ -z "$SIGN_IDENTITY" ]]; then
+        MATCHES="$(security find-identity -v -p codesigning | grep -E '"Apple Development:' || true)"
+        MATCH_COUNT="$(printf '%s\n' "$MATCHES" | sed '/^$/d' | wc -l | tr -d ' ')"
+        if [[ "$MATCH_COUNT" -ne 1 ]]; then
+            echo "ERROR: Specify --sign \"<identity>\" or --no-sign (found ${MATCH_COUNT} candidate identities)" >&2
+            exit 1
+        fi
+        SIGN_IDENTITY="$(printf '%s\n' "$MATCHES" | sed -E 's/^[[:space:]]*[0-9]+\) ([0-9A-F]{40}).*/\1/')"
+    fi
     ENTITLEMENTS="$PROJECT_DIR/Sources/LoftApp/Resources/LoftApp.entitlements"
     TIMESTAMP_FLAG="--timestamp"
     if ! codesign --force --options runtime \
@@ -90,4 +119,4 @@ if [[ "$NO_SIGN" -eq 0 && -n "$SIGN_IDENTITY" ]]; then
     codesign --verify --deep --strict "$APP_BUNDLE"
 fi
 
-echo "Built $APP_BUNDLE (LoftApp + loft)"
+echo "Built $APP_BUNDLE (LoftApp + loft, v${VERSION_STR})"

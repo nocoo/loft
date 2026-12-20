@@ -31,7 +31,8 @@ Requires macOS 14+ and Xcode / Swift 6 toolchain (`DEVELOPER_DIR=/Applications/X
 ```bash
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift build
 bash scripts/build.sh --no-sign
-bash scripts/package-dmg.sh --no-sign
+bash scripts/install.sh --sign "<Apple Development / Developer ID>"
+bash scripts/package-release.sh --sign "<Apple Development / Developer ID>"
 bash scripts/setup-hooks.sh
 ```
 

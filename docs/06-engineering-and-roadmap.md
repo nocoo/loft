@@ -75,8 +75,10 @@ loft/
 │   ├── LoftIntegrationTests/             # L3 集成测试（真实本地端口/Socket/文件锁/Caddy 桩）
 │   └── LoftE2ETests/                     # L4 CLI 子进程 E2E（消费 B1 构建的 loft 二进制）
 └── scripts/
-    ├── build.sh                          # 构建 Release LoftApp + loft 并组装 Loft.app，支持签名与验证
-    └── package-dmg.sh                    # DMG 打包脚本
+    ├── build.sh                          # 构建 arm64 Release（-Osize + dead_strip + strip）并组装 Loft.app
+    ├── install.sh                        # renamex_np 原子替换安装 /Applications/Loft.app
+    ├── make-icon.swift                   # CoreGraphics 矢量渲染 + 去重 JPEG2000/PNG 直编 AppIcon.icns
+    └── package-release.sh                # 签名并生成 DMG + ditto ZIP + SHA256SUMS.txt（< 10 MB 门禁）
 ```
 
 ---
@@ -121,7 +123,7 @@ loft/
   2. 组装 `build/release/Loft.app`：`Info.plist` 设置 `CFBundleExecutable = LoftApp` 与 `LSUIElement = true`（默认隐藏 Dock 图标，打开主窗口时按需切换激活策略 `NSApp.setActivationPolicy(.regular)`）；
   3. 拷贝 `LoftApp` 与 `loft` 至 `Loft.app/Contents/MacOS/`；
   4. 可选代码签名（`--sign "<identity>"`）并在打包后冒烟验证启动 `Loft.app`、验证 CLI 软链安装与 `Contents/MacOS/loft --skill`。
-- **`scripts/package-dmg.sh`**：生成标准拖拽安装镜像 `Loft-<version>.dmg`。
+- **`scripts/package-release.sh` & `scripts/install.sh`**：仅支持 Apple Silicon `arm64`，执行 `strip` 与矢量直编 `AppIcon.icns`，校验包体 `< 10 MB`，签名输出 `Loft-v<version>-macos-arm64.{dmg,zip}` 与 `SHA256SUMS.txt`，并支持 `renamex_np(RENAME_SWAP)` 原子本地安装。
 
 ---
 
@@ -131,4 +133,4 @@ loft/
 | --- | --- | --- |
 | **Phase 1：底座与 CLI MVP** | `Package.swift`、`FileLock`、`LoftCore`（`DarwinProcessScanner`、`LaunchdInspector` 只读清单、`ScanCoordinator`、`ProcessTreeBuilder`、四大 `Enricher`、`AlertEvaluator`、`SafeTerminator`、`ConfigStore`、只读 `ServiceStore` 读入、`EmbeddedSkill`）与 `loft` CLI（`ls`/`inspect`/`alerts`/`stop`/`kill`/`clean`/`caddy`/`config`/`doctor`/`schema`/`--skill`） | 1. Phase 1 范围全部 L1 单测与 L2 CLI E2E 测试通过（退出码 `0–4` 与 `ForceCloseToken` 闭环验证）；<br>2. Release 构建下纯 Darwin 扫描 `< 15 ms`；异步增强下本机 `loft ls --json` 正常聚合并展示 Caddy URL。 |
 | **Phase 2：双模式服务托管与协同** | `ServiceStore` 写操作（`add/save/rm`）与事务日志、Mode A（`ManagedProcessRunner` + `starting` 占位 + `ShellPathResolver` + 文件日志直写）、Mode B（全局 `launchd` 锁 + `LaunchAgentManager` + `promote`/`demote` 恢复事务）、`ControlSocket`（`loft.sock` 协同与 `requestId` 幂等）、CLI 全量托管命令 | 1. 跑通完整 L2 Phase 2 测试（含退出码 `5` `PORT_CONFLICT`、`add --` 透传、`save` → `stop` → `start` → `logs` → `promote --dry-run`、并发双开与事务故障注入回滚）；<br>2. 验证 Socket 断连 `INDETERMINATE`、长输出 detach 与重启接管恢复。 |
-| **Phase 3：原生菜单栏 App 与发布打包** | `LoftApp`（`NSStatusItem` 胶囊、Popover 四区卡片、进程树展开与唯一叶子单杀、一键 Save Sheet、独立主窗口全量台账/日志终端/Caddy 只读路由表/设置面板、`SMAppService` 对账、防打扰通知）、`scripts/build.sh` & `package-dmg.sh` | 1. 大小写不敏感磁盘构建产物 `LoftApp` 与 `loft` 共存验证通过；<br>2. App 空闲常驻 `phys_footprint < 30 MB`、空闲 CPU `< 0.3%`；<br>3. 与 `loft` CLI 通过 `loft.sock` 双向状态实时同步，成功输出可运行 `Loft.app` 与 DMG。 |
+| **Phase 3：原生菜单栏 App 与发布打包** | `LoftApp`（`NSStatusItem` 胶囊、Popover 四区卡片、进程树展开与唯一叶子单杀、一键 Save Sheet、独立主窗口全量台账/日志终端/Caddy 只读路由表/设置面板、`SMAppService` 对账、防打扰通知）、`scripts/build.sh` & `package-release.sh` | 1. 大小写不敏感磁盘构建产物 `LoftApp` 与 `loft` 共存验证通过；<br>2. App 空闲常驻 `phys_footprint < 30 MB`、空闲 CPU `< 0.3%`；<br>3. 与 `loft` CLI 通过 `loft.sock` 双向状态实时同步，成功输出可运行 `Loft.app` 与 DMG。 |

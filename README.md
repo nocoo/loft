@@ -32,11 +32,12 @@
 # 构建 Debug 产物与命令行
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift build
 
-# 构建 Release 并打包 Loft.app（内置 LoftApp 与 loft CLI）
+# 构建 Release（arm64 + -Osize + strip）并打包 Loft.app
 bash scripts/build.sh --no-sign
 
-# 打包 DMG 安装镜像
-bash scripts/package-dmg.sh --no-sign
+# 签名并原子安装至 /Applications/Loft.app（或打包 DMG + ZIP + SHA256SUMS）
+bash scripts/install.sh --sign "<Apple Development / Developer ID>"
+bash scripts/package-release.sh --sign "<Apple Development / Developer ID>"
 
 # 安装本地 Git Hooks（SwiftLint / gitleaks / actionlint / coverage）
 bash scripts/setup-hooks.sh

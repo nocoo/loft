@@ -85,35 +85,37 @@ public final class DarwinProcessScanner: ProcessSnapshotProvider, @unchecked Sen
         includeDetailsForNonListeners: Set<Int32> = [],
         boundaryHints: ProcessBoundaryHints = ProcessBoundaryHints()
     ) -> ProcessScanResult {
-        let monoNs = DispatchTime.now().uptimeNanoseconds
-        let (pids, truncatedList) = listAllPIDs()
-        let bsdSnapshot = readBSDTable(pids: pids)
-        let socketScan = scanListeningSockets(for: Array(bsdSnapshot.table.keys))
-        let seeds = Set(socketScan.socketsByPID.keys)
-            .union(includeDetailsForNonListeners)
-            .union(boundaryHints.managedRootPIDs)
-            .union(boundaryHints.launchdJobPIDs)
-        let targetPIDs = expandTargetCohort(
-            seeds: seeds,
-            bsdTable: bsdSnapshot.table,
-            boundaryHints: boundaryHints
-        )
+        autoreleasepool {
+            let monoNs = DispatchTime.now().uptimeNanoseconds
+            let (pids, truncatedList) = listAllPIDs()
+            let bsdSnapshot = readBSDTable(pids: pids)
+            let socketScan = scanListeningSockets(for: Array(bsdSnapshot.table.keys))
+            let seeds = Set(socketScan.socketsByPID.keys)
+                .union(includeDetailsForNonListeners)
+                .union(boundaryHints.managedRootPIDs)
+                .union(boundaryHints.launchdJobPIDs)
+            let targetPIDs = expandTargetCohort(
+                seeds: seeds,
+                bsdTable: bsdSnapshot.table,
+                boundaryHints: boundaryHints
+            )
 
-        let built = buildRawProcesses(
-            bsdTable: bsdSnapshot.table,
-            socketsByPID: socketScan.socketsByPID,
-            targetPIDs: targetPIDs,
-            monoNs: monoNs
-        )
-        pruneSamples(keeping: built.identities)
-        let coverage = ScanCoverage(
-            globalProcessListTruncated: truncatedList,
-            inaccessiblePIDCount: bsdSnapshot.inaccessibleCount,
-            uninspectedSocketPIDCount: socketScan.uninspectedPIDs.count,
-            truncatedFDCount: socketScan.truncatedCount,
-            uninspectedSocketPIDs: socketScan.uninspectedPIDs
-        )
-        return ProcessScanResult(processes: built.processes, coverage: coverage, capturedAtMonoNs: monoNs)
+            let built = buildRawProcesses(
+                bsdTable: bsdSnapshot.table,
+                socketsByPID: socketScan.socketsByPID,
+                targetPIDs: targetPIDs,
+                monoNs: monoNs
+            )
+            pruneSamples(keeping: built.identities)
+            let coverage = ScanCoverage(
+                globalProcessListTruncated: truncatedList,
+                inaccessiblePIDCount: bsdSnapshot.inaccessibleCount,
+                uninspectedSocketPIDCount: socketScan.uninspectedPIDs.count,
+                truncatedFDCount: socketScan.truncatedCount,
+                uninspectedSocketPIDs: socketScan.uninspectedPIDs
+            )
+            return ProcessScanResult(processes: built.processes, coverage: coverage, capturedAtMonoNs: monoNs)
+        }
     }
 
     public static func parseKernProcargs2(_ data: Data) -> [String] {
@@ -207,14 +209,16 @@ private extension DarwinProcessScanner {
         var identities = Set<ProcessIdentity>()
         for (pid, bsd) in bsdTable {
             let startUs = Int64(bsd.pbi_start_tvsec) * 1_000_000 + Int64(bsd.pbi_start_tvusec)
+            let comm = Self.extractCString(from: bsd.pbi_comm)
+            let needsPath = targetPIDs.contains(pid) || comm.caseInsensitiveCompare("caddy") == .orderedSame
             var proc = RawProcessInfo(
                 pid: pid,
                 ppid: Int32(bsd.pbi_ppid),
                 pgid: Int32(bsd.pbi_pgid),
                 uid: bsd.pbi_uid,
-                comm: Self.extractCString(from: bsd.pbi_comm),
+                comm: comm,
                 startTimeEpochUs: startUs,
-                executablePath: readExecutablePath(pid: pid),
+                executablePath: needsPath ? readExecutablePath(pid: pid) : nil,
                 listeningSockets: socketsByPID[pid] ?? []
             )
             if targetPIDs.contains(pid) {
@@ -267,11 +271,13 @@ private extension DarwinProcessScanner {
     }
 
     private func readExecutablePath(pid: Int32) -> String? {
-        var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
-        let len = proc_pidpath(pid, &buffer, UInt32(buffer.count))
-        guard len > 0 else { return nil }
-        let bytes = buffer.prefix(Int(len)).map { UInt8(bitPattern: $0) }
-        return String(bytes: bytes, encoding: .utf8)
+        withUnsafeTemporaryAllocation(of: UInt8.self, capacity: 4 * Int(MAXPATHLEN)) { buffer in
+            guard let base = buffer.baseAddress else { return nil }
+            let len = proc_pidpath(pid, base, UInt32(buffer.count))
+            guard len > 0 else { return nil }
+            let slice = UnsafeBufferPointer(start: base, count: min(Int(len), buffer.count))
+            return String(bytes: slice, encoding: .utf8)
+        }
     }
 
     private func readArguments(pid: Int32) -> [String] {
@@ -379,7 +385,7 @@ private extension DarwinProcessScanner {
         for seed in seeds {
             var cur = seed
             var steps = 0
-            while steps < 16, let bsd = bsdTable[cur] {
+            while steps < 32, let bsd = bsdTable[cur] {
                 cohort.insert(cur)
                 let ppid = Int32(bsd.pbi_ppid)
                 if ppid <= 1 || ppid == cur || ppid == boundaryHints.selfPID { break }
