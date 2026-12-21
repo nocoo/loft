@@ -225,10 +225,10 @@ private struct WorkspaceSidebar: View {
             Spacer(minLength: 16)
             telemetryFooterButton
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 12)
         .padding(.top, 56)
         .padding(.bottom, 18)
-        .frame(width: 224)
+        .frame(width: 248)
         .frame(maxHeight: .infinity)
         .background {
             if reduceTransparency {
@@ -254,19 +254,20 @@ private struct WorkspaceSidebar: View {
         return Button {
             router.selectedTab = tab
         } label: {
-            HStack(spacing: 10) {
+            HStack(spacing: 9) {
                 Image(systemName: tab.symbolName)
                     .font(.system(size: 14.5, weight: .medium))
                     .frame(width: 20)
                     .foregroundStyle(selected ? Color.white : LoftPalette.detail)
                 Text(tab.title)
                     .font(.system(size: 13.5, weight: selected ? .semibold : .medium))
-                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                 Spacer(minLength: 4)
                 if let badge {
-                    Text(badge)
+                    Text(verbatim: badge)
                         .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
                         .foregroundStyle(selected ? Color.white.opacity(0.92) : LoftPalette.detail)
+                        .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 6.5)
                         .padding(.vertical, 2)
                         .background(
@@ -276,8 +277,8 @@ private struct WorkspaceSidebar: View {
                 }
             }
             .foregroundStyle(selected ? Color.white : Color.primary)
-            .padding(.horizontal, 13)
-            .frame(height: 40)
+            .padding(.horizontal, 12)
+            .frame(height: 38)
             .background {
                 if selected {
                     selectionPill.matchedGeometryEffect(id: "currentWorkspaceTab", in: navigation)
@@ -316,9 +317,9 @@ private struct WorkspaceSidebar: View {
                 Circle()
                     .fill(ready ? LoftPalette.success : LoftPalette.caution)
                     .frame(width: 7, height: 7)
-                Text("Poll \(viewModel.activePollingIntervalSec)s · Gen #\(viewModel.latestGeneration)")
+                Text(verbatim: "Poll \(viewModel.activePollingIntervalSec)s · Gen #\(viewModel.latestGeneration)")
                     .font(LoftPalette.micro.monospacedDigit())
-                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                 Spacer(minLength: 4)
                 Image(systemName: "arrow.clockwise")
                     .font(.system(size: 10.5, weight: .semibold))
