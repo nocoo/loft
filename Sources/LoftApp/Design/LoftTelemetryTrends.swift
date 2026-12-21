@@ -13,7 +13,7 @@ struct TelemetryTrendsView: View {
         let memSamples = viewModel.memoryHistoryBytes.map { Double($0) / (1024 * 1024) }
         let peakText = hasSnap ? CLIJSON.formatBytes(viewModel.peakFootprintBytes) : "—"
 
-        HStack(spacing: compact ? 12 : 22) {
+        HStack(alignment: .top, spacing: compact ? 12 : 22) {
             TelemetryCurveMetric(
                 name: compact ? "Dev/Svc Mem" : "Dev & Service Memory",
                 annotation: hasSnap ? "Peak \(peakText)" : nil,
@@ -143,8 +143,8 @@ private struct TelemetryCurveMetric: View {
             Text(hoveredIndex.map { "Sample \($0 + 1) / \(samples.count)" } ?? caption)
                 .font(LoftPalette.micro.monospacedDigit())
                 .foregroundStyle(LoftPalette.detail)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
+                .lineLimit(1)
+                .truncationMode(.tail)
                 .help(caption)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -153,32 +153,11 @@ private struct TelemetryCurveMetric: View {
     }
 
     private var curveCanvas: some View {
-        GeometryReader { geometry in
+        let radius: CGFloat = compact ? 8 : 10
+        return GeometryReader { geometry in
             Canvas { context, size in
-                let points = positions(in: size)
-                guard let first = points.first, let last = points.last else {
-                    var dash = Path()
-                    dash.move(to: CGPoint(x: 0, y: size.height * 0.55))
-                    dash.addLine(to: CGPoint(x: size.width, y: size.height * 0.55))
-                    context.stroke(dash, with: .color(tint.opacity(0.38)), style: StrokeStyle(dash: [3, 4]))
-                    return
-                }
-                var path = Path()
-                path.move(to: first)
-                for (from, to) in zip(points, points.dropFirst()) {
-                    let midX = (from.x + to.x) * 0.5
-                    path.addCurve(to: to, control1: CGPoint(x: midX, y: from.y), control2: CGPoint(x: midX, y: to.y))
-                }
-                context.stroke(path, with: .color(tint), lineWidth: 1.7)
-                path.addLine(to: CGPoint(x: last.x, y: size.height))
-                path.addLine(to: CGPoint(x: first.x, y: size.height))
-                let fill = Gradient(colors: [tint.opacity(0.25), tint.opacity(0)])
-                let end = CGPoint(x: 0, y: size.height)
-                context.fill(path, with: .linearGradient(fill, startPoint: .zero, endPoint: end))
-                let dot = points[min(hoveredIndex ?? points.count - 1, points.count - 1)]
-                let box = CGRect(x: dot.x - 2.5, y: dot.y - 2.5, width: 5, height: 5)
-                context.fill(Path(ellipseIn: box.insetBy(dx: -3, dy: -3)), with: .color(tint.opacity(0.20)))
-                context.fill(Path(ellipseIn: box), with: .color(tint))
+                drawScanlineBackdrop(in: context, size: size)
+                drawCurve(in: context, size: size)
             }
             .onContinuousHover { phase in
                 guard case let .active(location) = phase, !samples.isEmpty else {
@@ -189,8 +168,79 @@ private struct TelemetryCurveMetric: View {
                 hoveredIndex = Int((min(1, max(0, fraction)) * CGFloat(samples.count - 1)).rounded())
             }
         }
-        .frame(height: compact ? 30 : 42)
+        .frame(height: compact ? 34 : 46)
+        .background(LoftPalette.inset.opacity(0.45), in: .rect(cornerRadius: radius, style: .continuous))
+        .clipShape(.rect(cornerRadius: radius, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .strokeBorder(LoftPalette.edge.opacity(0.65), lineWidth: 0.6)
+        }
         .accessibilityHidden(true)
+    }
+
+    private func drawScanlineBackdrop(in context: GraphicsContext, size: CGSize) {
+        var scanlines = Path()
+        var yPos: CGFloat = 2
+        while yPos < size.height {
+            scanlines.move(to: CGPoint(x: 0, y: yPos))
+            scanlines.addLine(to: CGPoint(x: size.width, y: yPos))
+            yPos += 3
+        }
+        context.stroke(scanlines, with: .color(Color.primary.opacity(0.032)), lineWidth: 0.5)
+        context.stroke(scanlines, with: .color(tint.opacity(0.045)), lineWidth: 0.5)
+
+        var reticle = Path()
+        for ratio in [0.25, 0.5, 0.75] as [CGFloat] {
+            let yLine = size.height * ratio
+            reticle.move(to: CGPoint(x: 0, y: yLine))
+            reticle.addLine(to: CGPoint(x: size.width, y: yLine))
+        }
+        context.stroke(
+            reticle,
+            with: .color(Color.primary.opacity(0.075)),
+            style: StrokeStyle(lineWidth: 0.5, dash: [2, 3])
+        )
+
+        var ticks = Path()
+        for ratio in [0.25, 0.5, 0.75] as [CGFloat] {
+            let xLine = size.width * ratio
+            ticks.move(to: CGPoint(x: xLine, y: 0))
+            ticks.addLine(to: CGPoint(x: xLine, y: size.height))
+        }
+        context.stroke(ticks, with: .color(Color.primary.opacity(0.045)), lineWidth: 0.5)
+    }
+
+    private func drawCurve(in context: GraphicsContext, size: CGSize) {
+        let points = positions(in: size)
+        guard let first = points.first, let last = points.last else {
+            var dash = Path()
+            dash.move(to: CGPoint(x: 4, y: size.height * 0.55))
+            dash.addLine(to: CGPoint(x: size.width - 4, y: size.height * 0.55))
+            context.stroke(dash, with: .color(tint.opacity(0.42)), style: StrokeStyle(lineWidth: 1, dash: [3, 4]))
+            return
+        }
+        var path = Path()
+        path.move(to: first)
+        for (from, to) in zip(points, points.dropFirst()) {
+            let midX = (from.x + to.x) * 0.5
+            path.addCurve(to: to, control1: CGPoint(x: midX, y: from.y), control2: CGPoint(x: midX, y: to.y))
+        }
+        context.stroke(path, with: .color(tint), lineWidth: 1.7)
+        path.addLine(to: CGPoint(x: last.x, y: size.height))
+        path.addLine(to: CGPoint(x: first.x, y: size.height))
+        let fill = Gradient(colors: [tint.opacity(0.28), tint.opacity(0.02)])
+        context.fill(path, with: .linearGradient(fill, startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
+
+        let dot = points[min(hoveredIndex ?? points.count - 1, points.count - 1)]
+        if hoveredIndex != nil {
+            var guide = Path()
+            guide.move(to: CGPoint(x: dot.x, y: 0))
+            guide.addLine(to: CGPoint(x: dot.x, y: size.height))
+            context.stroke(guide, with: .color(tint.opacity(0.40)), lineWidth: 0.8)
+        }
+        let box = CGRect(x: dot.x - 2.5, y: dot.y - 2.5, width: 5, height: 5)
+        context.fill(Path(ellipseIn: box.insetBy(dx: -3, dy: -3)), with: .color(tint.opacity(0.22)))
+        context.fill(Path(ellipseIn: box), with: .color(tint))
     }
 
     private func positions(in size: CGSize) -> [CGPoint] {

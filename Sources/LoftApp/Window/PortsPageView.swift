@@ -56,14 +56,17 @@ struct PortsPageView: View {
 
     private var telemetryStrip: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: 14) {
+            HStack(alignment: .top, spacing: 14) {
                 healthSummaryCard
                     .frame(width: 286)
+                    .frame(maxHeight: .infinity)
                 TelemetryTrendsView(viewModel: viewModel, compact: false)
                     .padding(.horizontal, 20)
                     .padding(.vertical, 15)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .loftSurface()
             }
+            .fixedSize(horizontal: false, vertical: true)
             VStack(spacing: 12) {
                 healthSummaryCard
                 TelemetryTrendsView(viewModel: viewModel, compact: false)
@@ -96,6 +99,7 @@ struct PortsPageView: View {
                     .foregroundStyle(.white.opacity(0.88))
                 Spacer()
             }
+            Spacer(minLength: 8)
             HStack(spacing: 8) {
                 Button(action: onOpenCaddy) {
                     Label(caddyText, systemImage: "network")
@@ -122,7 +126,7 @@ struct PortsPageView: View {
         .foregroundStyle(.white)
         .padding(.horizontal, 18)
         .padding(.vertical, 15)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background { SignalFieldView(loadFactor: load, compact: false, hovered: heroHovered) }
         .clipShape(.rect(cornerRadius: LoftPalette.cardRadius, style: .continuous))
         .overlay {
@@ -195,7 +199,7 @@ struct PortsPageView: View {
                 LoftSearchField(
                     placeholder: "Filter project, port, domain, PID… (⌘F)",
                     text: $viewModel.searchText,
-                    height: 34,
+                    height: LoftPalette.compactControlHeight,
                     isFocused: $searchFocused
                 )
                 LoftSelectMenu(

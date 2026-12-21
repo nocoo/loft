@@ -45,7 +45,7 @@ struct CaddyPageView: View {
                 LoftSearchField(
                     placeholder: "Filter domain or upstream port… (⌘F)",
                     text: $routeQuery,
-                    height: 36,
+                    height: LoftPalette.compactControlHeight,
                     isFocused: $searchFocused
                 )
                 LoftSelectMenu(

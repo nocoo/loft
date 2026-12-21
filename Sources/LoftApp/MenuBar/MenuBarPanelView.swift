@@ -28,7 +28,9 @@ struct MenuBarPanelView: View {
             topHeader
             heroBanner
             TelemetryTrendsView(viewModel: viewModel, compact: true)
-                .padding(.horizontal, 4)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .loftSurface(radius: 14)
             statusBanners
             controlsSection(display: display)
             groupListSection(items: display.groups)
