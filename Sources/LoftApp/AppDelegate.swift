@@ -229,13 +229,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         menuBarController?.dismiss()
         if let existingWC = saveWindowController, let existingWindow = existingWC.window, existingWindow.isVisible {
             if saveWindowGroupKey == group.projectKey {
-                existingWC.showWindow(nil)
-                NSApp.activate()
+                MainWindowController.activateForeground(window: existingWindow)
                 return
             }
             if saveWindowHasEdits && !confirmDiscardSaveDraft(existingTitle: existingWindow.title) {
-                existingWC.showWindow(nil)
-                NSApp.activate()
+                MainWindowController.activateForeground(window: existingWindow)
                 return
             }
             existingWC.close()
@@ -263,10 +261,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.center()
         let wc = NSWindowController(window: window)
         saveWindowController = wc
-        NSApp.setActivationPolicy(.regular)
-        if NSApp.mainMenu == nil { NSApp.mainMenu = MainWindowController.workspaceMenu() }
-        wc.showWindow(nil)
-        NSApp.activate()
+        MainWindowController.activateForeground(window: window)
     }
 
     func windowWillClose(_ notification: Notification) {

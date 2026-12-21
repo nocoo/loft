@@ -68,7 +68,7 @@ struct MainWindowRootView: View {
                 ScrollView {
                     pageContent
                         .padding(.horizontal, 28)
-                        .padding(.top, 56)
+                        .padding(.top, 20)
                         .padding(.bottom, 28)
                         .frame(maxWidth: 940, alignment: .topLeading)
                         .frame(maxWidth: .infinity)
@@ -77,7 +77,7 @@ struct MainWindowRootView: View {
             } else {
                 pageContent
                     .padding(.horizontal, 24)
-                    .padding(.top, 56)
+                    .padding(.top, 20)
                     .padding(.bottom, 20)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
@@ -212,17 +212,17 @@ private struct WorkspaceSidebar: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 11) {
-                BrandLogoView(size: 40)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Loft").font(.system(size: 20, weight: .bold))
+            HStack(spacing: 10) {
+                BrandLogoView(size: 32)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Loft").font(.system(size: 18, weight: .bold))
                     Text("v\(LoftCoreInfo.version)")
                         .font(LoftPalette.caption.monospacedDigit())
                         .foregroundStyle(LoftPalette.detail)
                 }
             }
             .padding(.leading, 6)
-            .padding(.bottom, 20)
+            .padding(.bottom, 12)
 
             ForEach(Array(WorkspaceTab.allCases.enumerated()), id: \.element) { offset, tab in
                 navigationButton(tab)
@@ -233,7 +233,7 @@ private struct WorkspaceSidebar: View {
             telemetryFooterButton
         }
         .padding(.horizontal, 12)
-        .padding(.top, 56)
+        .padding(.top, 38)
         .padding(.bottom, 18)
         .frame(width: 248)
         .frame(maxHeight: .infinity)
