@@ -40,6 +40,7 @@ enum WorkspaceTab: String, Hashable, CaseIterable, Identifiable {
 final class WorkspaceRouter {
     var selectedTab: WorkspaceTab = .ports
     var selectedServiceID: String?
+    var editingServiceID: String?
     var showAddServiceSheet = false
 }
 
@@ -105,6 +106,11 @@ struct MainWindowRootView: View {
                     router.selectedServiceID = svc.id
                     router.selectedTab = .services
                 },
+                onEditService: { svc in
+                    router.selectedServiceID = svc.id
+                    router.editingServiceID = svc.id
+                    router.selectedTab = .services
+                },
                 onOpenCaddy: { router.selectedTab = .caddy },
                 onOpenAddService: {
                     router.selectedTab = .services
@@ -116,6 +122,7 @@ struct MainWindowRootView: View {
             ServicesPageView(
                 viewModel: viewModel,
                 selectedServiceID: $router.selectedServiceID,
+                editingServiceID: $router.editingServiceID,
                 showAddSheet: $router.showAddServiceSheet
             )
         case .caddy:

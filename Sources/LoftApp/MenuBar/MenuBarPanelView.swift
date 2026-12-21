@@ -5,6 +5,7 @@ enum MenuPanelAction {
     case openWorkspace(WorkspaceTab)
     case openAddService
     case openServiceLogs(ServiceDefinition)
+    case editService(ServiceDefinition)
     case saveGroup(ServiceGroup)
     case quit
 }
@@ -68,22 +69,14 @@ struct MenuBarPanelView: View {
                 .foregroundStyle(LoftPalette.detail)
                 .fixedSize(horizontal: true, vertical: false)
             Spacer()
-            ToolbarAction(title: "Register Service (⌘N)", symbol: "plus") {
-                perform(.openAddService)
-            }
+            ToolbarAction(title: "Register Service (⌘N)", symbol: "plus") { perform(.openAddService) }
             ToolbarAction(
                 title: "Refresh Telemetry (⌘R)",
                 symbol: "arrow.clockwise",
-                feedback: {
-                    ToolbarFeedback(symbol: "arrow.clockwise", color: LoftPalette.accent, spins: true)
-                },
-                action: {
-                    Task { await viewModel.refreshNow(forceLaunchd: true, forceCaddy: true) }
-                }
+                feedback: { ToolbarFeedback(symbol: "arrow.clockwise", color: LoftPalette.accent, spins: true) },
+                action: { Task { await viewModel.refreshNow(forceLaunchd: true, forceCaddy: true) } }
             )
-            ToolbarAction(title: "Open Workspace", symbol: "macwindow") {
-                perform(.openWorkspace(.ports))
-            }
+            ToolbarAction(title: "Open Workspace", symbol: "macwindow") { perform(.openWorkspace(.ports)) }
         }
         .padding(.horizontal, 3)
     }
@@ -306,6 +299,7 @@ struct MenuBarPanelView: View {
                             group: group,
                             viewModel: viewModel,
                             onOpenLogs: { perform(.openServiceLogs($0)) },
+                            onEditService: { perform(.editService($0)) },
                             onSaveGroup: { perform(.saveGroup($0)) }
                         )
                     }

@@ -216,12 +216,37 @@ final class HexlyEdgeCoverageTests: XCTestCase {
         XCTAssertEqual(vm.inspectProjectDirectory(noGitDir.path).suggestedID, "nogit")
         let keyVal = try vm.context.configStore.getValue(key: "ui.autoFetchHexlyIcons")
         XCTAssertEqual(keyVal, "false")
+        let updated = try vm.context.configStore.setValue(key: "ui.autoFetchHexlyIcons", rawValue: "true")
+        XCTAssertTrue(updated.ui.autoFetchHexlyIcons)
+    }
+
+    @MainActor
+    func testUpdateServiceAndLifecycleActionLabels() async throws {
+        let transport = StubEdgeTransport()
+        let vm = makeVM(transport: transport)
+        let dir = tmpDir.appendingPathComponent("edit-svc")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let svc = ServiceDefinition(id: "edit-me", name: "edit-me", mode: .loft, cwd: dir.path, command: ["bun"])
+        try vm.context.serviceStore.create(svc)
+        vm.reloadConfiguration()
+
         XCTAssertEqual(ServiceLifecycleAction.starting.progressLabel, "Starting…")
         XCTAssertEqual(ServiceLifecycleAction.restarting.progressLabel, "Restarting…")
         XCTAssertEqual(ServiceLifecycleAction.stopping.progressLabel, "Stopping…")
-        XCTAssertNil(vm.lifecycleTransition(forServiceID: "nogit"))
-        let updated = try vm.context.configStore.setValue(key: "ui.autoFetchHexlyIcons", rawValue: "true")
-        XCTAssertTrue(updated.ui.autoFetchHexlyIcons)
+        XCTAssertNil(vm.lifecycleTransition(forServiceID: "edit-me"))
+
+        var edited = svc
+        edited.name = "edit-renamed"
+        edited.expectedPorts = [7099]
+        edited.autoStartWithLoft = true
+        guard case let .success(savedEdit) = await vm.updateService(edited) else {
+            return XCTFail("Expected updateService success")
+        }
+        XCTAssertEqual(savedEdit.name, "edit-renamed")
+        XCTAssertEqual(savedEdit.expectedPorts, [7099])
+        XCTAssertTrue(savedEdit.autoStartWithLoft)
+        let missing = ServiceDefinition(id: "ghost", name: "g", mode: .loft, cwd: dir.path, command: ["bun"])
+        if case .success = await vm.updateService(missing) { XCTFail("Expected notFound for missing service") }
     }
 
     private func makePNG() -> Data {

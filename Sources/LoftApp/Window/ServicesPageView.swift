@@ -28,6 +28,7 @@ private enum ServiceListSort: String, CaseIterable {
 struct ServicesPageView: View {
     @Bindable var viewModel: LoftViewModel
     @Binding var selectedServiceID: String?
+    @Binding var editingServiceID: String?
     @Binding var showAddSheet: Bool
 
     @State private var listSort: ServiceListSort = .priority
@@ -70,6 +71,12 @@ struct ServicesPageView: View {
         }
         .sheet(isPresented: $showAddSheet) {
             AddServiceSheetView(viewModel: viewModel, selectedServiceID: $selectedServiceID)
+        }
+        .sheet(item: Binding(
+            get: { editingServiceID.flatMap { id in viewModel.services.first { $0.id == id } } },
+            set: { editingServiceID = $0?.id }
+        )) { svc in
+            EditServiceSheetView(service: svc, viewModel: viewModel)
         }
         .onAppear { ensureValidSelection() }
         .onChange(of: viewModel.services) { _, _ in ensureValidSelection() }
@@ -236,7 +243,9 @@ struct ServicesPageView: View {
                 viewModel: viewModel,
                 service: svc,
                 matchedGroup: matchedGroup(for: svc.id)
-            )
+            ) {
+                editingServiceID = svc.id
+            }
         } else {
             VStack(spacing: 10) {
                 Image(systemName: "sidebar.left")

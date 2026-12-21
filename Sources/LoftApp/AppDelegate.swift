@@ -161,6 +161,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         case let .openServiceLogs(svc):
             router.selectedServiceID = svc.id
             openMainWindow(tab: .services)
+        case let .editService(svc):
+            router.selectedServiceID = svc.id
+            router.editingServiceID = svc.id
+            openMainWindow(tab: .services)
         case let .saveGroup(group):
             openSaveServiceWindow(for: group)
         case .quit:

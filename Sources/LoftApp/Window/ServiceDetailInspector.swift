@@ -6,6 +6,7 @@ struct ServiceDetailInspector: View {
     @Bindable var viewModel: LoftViewModel
     let service: ServiceDefinition
     let matchedGroup: ServiceGroup?
+    let onEdit: () -> Void
 
     @State private var showRemoveConfirm = false
     @State private var pendingTransition: ModeTransitionKind?
@@ -115,6 +116,8 @@ struct ServiceDetailInspector: View {
             HStack(spacing: 7) {
                 primaryLifecycleButton(status: status)
                 secondaryRestartButton(status: status)
+                Button("Edit…", action: onEdit)
+                    .buttonStyle(LoftButtonStyle(role: .secondary, compact: true))
                 modeTransitionButton
                 syncIconButton
                 Button {
@@ -204,6 +207,7 @@ struct ServiceDetailInspector: View {
             } else if status.canRestart {
                 Button("Restart") { Task { await viewModel.restartService(id: service.id) } }
             }
+            Button("Edit Service…", action: onEdit)
             if service.mode == .loft {
                 Button("Promote to LaunchAgent…") { pendingTransition = .promote }
             } else {

@@ -7,6 +7,7 @@ struct ProcessGroupRowView: View {
     let viewModel: LoftViewModel
     var showExtendedColumns = false
     let onOpenLogs: (ServiceDefinition) -> Void
+    var onEditService: ((ServiceDefinition) -> Void)?
     let onSaveGroup: (ServiceGroup) -> Void
 
     @State private var hovered = false
@@ -100,7 +101,22 @@ struct ProcessGroupRowView: View {
         let isStopping = viewModel.stoppingTargets.contains(group.projectKey)
         let isBusy = isStopping || activeTransition != nil
         return HStack(spacing: 3) {
-            if group.serviceDefinition == nil && group.section == .dev && !group.trees.isEmpty {
+            if let svc = group.serviceDefinition, let onEditService {
+                Button {
+                    onEditService(svc)
+                } label: {
+                    Image(systemName: "pencil")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(LoftPalette.detail)
+                        .frame(width: 22, height: 22)
+                        .background(LoftPalette.inset.opacity(hovered ? 0.9 : 0.55), in: Circle())
+                        .overlay { Circle().strokeBorder(LoftPalette.edge, lineWidth: 0.6) }
+                        .contentShape(Circle())
+                }
+                .buttonStyle(PressFeedback())
+                .help("Edit \(svc.name) in Workspace")
+                .accessibilityLabel("Edit \(svc.name)")
+            } else if group.serviceDefinition == nil && group.section == .dev && !group.trees.isEmpty {
                 let multiTree = group.trees.count > 1
                 Button {
                     if multiTree {
@@ -227,19 +243,32 @@ struct ProcessGroupRowView: View {
     private func serviceMenuItems(svc: ServiceDefinition, status: ServiceStatusStyle, isStopping: Bool) -> some View {
         if status.canStart {
             Button("Start Service") { Task { await viewModel.startService(id: svc.id) } }
+                .disabled(isStopping)
         } else if status.canStop {
-            Button("View Logs") { onOpenLogs(svc) }
             if status.canTakeover {
                 Button("Takeover & Restart") {
                     Task { await viewModel.restartService(id: svc.id, takeover: true) }
                 }
+                .disabled(isStopping)
             } else if status.canRestart {
                 Button("Restart Service") { Task { await viewModel.restartService(id: svc.id) } }
+                    .disabled(isStopping)
             }
             Button("Stop Service") { Task { await viewModel.stopGroup(group) } }
                 .disabled(isStopping)
-        } else {
-            Button("Inspect in Workspace") { onOpenLogs(svc) }
+        }
+        Button("View Logs & Details") { onOpenLogs(svc) }
+        if let onEditService {
+            Button("Edit Service…") { onEditService(svc) }
+        }
+        Divider()
+        Menu("Remove Service") {
+            Button("Stop & Remove", role: .destructive) {
+                Task { await viewModel.removeService(id: svc.id, unload: true, deletePlist: false) }
+            }
+            Button("Remove Registration Only", role: .destructive) {
+                Task { await viewModel.removeService(id: svc.id, unload: false, deletePlist: false) }
+            }
         }
     }
 
@@ -407,93 +436,5 @@ private extension ProcessGroupRowView {
     func copyToPasteboard(_ value: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(value, forType: .string)
-    }
-}
-
-private struct ProcessTreeNodesView: View {
-    let group: ServiceGroup
-    let viewModel: LoftViewModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            ForEach(group.trees, id: \.id) { tree in
-                ForEach(tree.allNodes, id: \.id) { node in
-                    HStack(spacing: 7) {
-                        Text(node.pid == tree.root.pid ? "•" : "└")
-                            .font(LoftPalette.mono)
-                            .foregroundStyle(LoftPalette.muted)
-                        Text(node.name)
-                            .font(LoftPalette.mono)
-                            .foregroundStyle(.primary)
-                            .lineLimit(2)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Text(verbatim: "#\(node.pid)")
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(LoftPalette.muted)
-                            .fixedSize(horizontal: true, vertical: false)
-                        Spacer(minLength: 4)
-                        Text(CLIJSON.formatBytes(node.footprintBytes))
-                            .font(LoftPalette.micro.monospacedDigit())
-                            .foregroundStyle(LoftPalette.detail)
-                            .fixedSize(horizontal: true, vertical: false)
-                        if group.section == .dev && node.isLeaf && node.pid != tree.root.pid && node.role == .normal {
-                            Button {
-                                Task { await viewModel.stopGroup(group, singlePid: node.pid) }
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(LoftPalette.danger)
-                                    .frame(width: 20, height: 20)
-                                    .contentShape(Circle())
-                            }
-                            .buttonStyle(PressFeedback())
-                            .help("Stop Leaf PID \(node.pid)")
-                            .accessibilityLabel("Stop leaf process \(node.name) PID \(node.pid)")
-                        }
-                    }
-                }
-            }
-        }
-        .padding(.leading, 36)
-        .padding(.top, 3)
-    }
-}
-
-private struct ForceKillCountdownView: View {
-    let group: ServiceGroup
-    let token: ForceCloseToken
-    let viewModel: LoftViewModel
-
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 1.0)) { context in
-            let remaining = max(0, Int(ceil(token.expiresAtEpochSec - context.date.timeIntervalSince1970)))
-            let expired = remaining == 0 || viewModel.remainingSeconds(for: token) == nil
-            let isStopping = viewModel.stoppingTargets.contains(group.projectKey)
-            HStack(spacing: 8) {
-                Image(systemName: "bolt.trianglebadge.exclamationmark.fill")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(LoftPalette.danger)
-                Text(expired ? "Force token expired" : "Graceful timeout · Force Kill (\(remaining)s)")
-                    .font(LoftPalette.micro.monospacedDigit())
-                    .foregroundStyle(LoftPalette.danger)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer()
-                Button("Dismiss") { viewModel.dismissForceToken(forGroupKey: group.projectKey) }
-                    .buttonStyle(LoftButtonStyle(role: .secondary, compact: true, horizontalPadding: 10))
-                Button(isStopping ? "Killing…" : "Force Kill") {
-                    Task { await viewModel.redeemForceToken(forGroupKey: group.projectKey) }
-                }
-                .buttonStyle(LoftButtonStyle(role: .destructive, compact: true, horizontalPadding: 10))
-                .disabled(isStopping || expired)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(LoftPalette.danger.opacity(0.11), in: .rect(cornerRadius: 9, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .strokeBorder(LoftPalette.danger.opacity(0.26), lineWidth: 0.7)
-            }
-            .padding(.leading, 36)
-        }
     }
 }

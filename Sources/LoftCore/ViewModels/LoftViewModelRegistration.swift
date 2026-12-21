@@ -74,6 +74,45 @@ extension LoftViewModel {
     }
 
     @discardableResult
+    public func updateService(_ updated: ServiceDefinition) async -> Result<ServiceDefinition, LoftError> {
+        do {
+            var savedService: ServiceDefinition?
+            let registry = try context.serviceStore.mutate { registry in
+                guard let idx = registry.services.firstIndex(where: { $0.id == updated.id }) else {
+                    throw LoftError(code: .notFound, message: "Service '\(updated.id)' not found.")
+                }
+                var existing = registry.services[idx]
+                existing.name = updated.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                existing.cwd = ServiceMatcher.canonicalPath(updated.cwd)
+                existing.command = updated.command
+                existing.expectedPorts = updated.expectedPorts.sorted()
+                existing.url = updated.url
+                existing.logoPath = updated.logoPath
+                existing.autoStartWithLoft = updated.autoStartWithLoft
+                registry.services[idx] = existing
+                savedService = existing
+            }
+            services = registry.services
+            guard let saved = savedService else {
+                let err = LoftError(code: .notFound, message: "Service '\(updated.id)' not found.")
+                actionError = err.message
+                return .failure(err)
+            }
+            actionError = nil
+            showActionNotice("Updated '\(saved.name)'")
+            await refreshNow(forceLaunchd: true)
+            return .success(saved)
+        } catch let err as LoftError {
+            actionError = err.message
+            return .failure(err)
+        } catch {
+            let err = LoftError(code: .runtimeError, message: error.localizedDescription)
+            actionError = err.message
+            return .failure(err)
+        }
+    }
+
+    @discardableResult
     public func quickRegisterGroup(_ group: ServiceGroup) async -> Result<ServiceDefinition, LoftError> {
         guard !registeringGroups.contains(group.projectKey) else {
             return .failure(LoftError(code: .runtimeError, message: "Registration already in progress."))

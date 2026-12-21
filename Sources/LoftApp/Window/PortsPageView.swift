@@ -4,6 +4,7 @@ import SwiftUI
 struct PortsPageView: View {
     @Bindable var viewModel: LoftViewModel
     let onOpenServiceLogs: (ServiceDefinition) -> Void
+    let onEditService: (ServiceDefinition) -> Void
     let onOpenCaddy: () -> Void
     let onOpenAddService: () -> Void
     let onSaveGroup: (ServiceGroup) -> Void
@@ -327,6 +328,7 @@ private extension PortsPageView {
                             viewModel: viewModel,
                             showExtendedColumns: true,
                             onOpenLogs: onOpenServiceLogs,
+                            onEditService: onEditService,
                             onSaveGroup: onSaveGroup
                         )
                     }
