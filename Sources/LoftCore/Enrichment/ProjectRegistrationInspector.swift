@@ -1,6 +1,6 @@
 import Foundation
 
-public struct ProjectScriptOption: Sendable, Equatable, Identifiable {
+public struct ProjectScriptOption: Sendable, Codable, Equatable, Identifiable {
     public var id: String { name }
     public let name: String
     public let command: [String]

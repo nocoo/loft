@@ -205,7 +205,10 @@ private enum ConfigKeyCodec {
             "ui.defaultSort": { $0.ui.defaultSort.rawValue },
             "ui.logBufferLines": { "\($0.ui.logBufferLines)" },
             "ui.logBufferMaxBytes": { "\($0.ui.logBufferMaxBytes)" },
-            "ui.autoFetchHexlyIcons": { "\($0.ui.autoFetchHexlyIcons)" }
+            "ui.autoFetchHexlyIcons": { "\($0.ui.autoFetchHexlyIcons)" },
+            "discovery.enabled": { "\($0.discovery.enabled)" },
+            "discovery.scanDirectories": { encodeJSON($0.discovery.scanDirectories) },
+            "discovery.ignoredDirectories": { encodeJSON($0.discovery.ignoredDirectories) }
         ]
         guard let getter = getters[key] else {
             throw LoftError(code: .invalidArgs, message: "Unknown config key '\(key)'.")
@@ -318,6 +321,15 @@ private enum ConfigKeyCodec {
         },
         "ui.autoFetchHexlyIcons": { val, cfg in
             cfg.ui.autoFetchHexlyIcons = try parseBool(val, key: "ui.autoFetchHexlyIcons")
+        },
+        "discovery.enabled": { val, cfg in
+            cfg.discovery.enabled = try parseBool(val, key: "discovery.enabled")
+        },
+        "discovery.scanDirectories": { val, cfg in
+            cfg.discovery.scanDirectories = try parseStringArray(val, key: "discovery.scanDirectories")
+        },
+        "discovery.ignoredDirectories": { val, cfg in
+            cfg.discovery.ignoredDirectories = try parseStringArray(val, key: "discovery.ignoredDirectories")
         }
     ]
 

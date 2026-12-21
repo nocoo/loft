@@ -10,6 +10,7 @@ struct SettingsPageView: View {
     @State private var loginStatus = LoginItemService.shared.currentStatus()
     @State private var loginFeedback: String?
     @State private var newProjectRoot = ""
+    @State private var discoveryDirDraft = ""
     @State private var adminURLDraft = ""
     @State private var caddyURLError: String?
 
@@ -22,6 +23,7 @@ struct SettingsPageView: View {
                 EmptyView()
             }
             generalGroup
+            workspaceAutoDiscoveryGroup
             discoveryGroup
             samplingAndAlertsGroup
             caddyGroup
@@ -161,6 +163,10 @@ struct SettingsPageView: View {
                     .disabled(!symlinkState.canInstallSafely)
             }
         }
+    }
+
+    private var workspaceAutoDiscoveryGroup: some View {
+        workspaceAutoDiscoverySection
     }
 
     private var discoveryGroup: some View {
@@ -352,6 +358,7 @@ private extension SettingsPageView {
 
     func syncLocalState() {
         adminURLDraft = viewModel.config.caddy.adminURL
+        discoveryDirDraft = viewModel.config.discovery.scanDirectories.first ?? "~/workspace/personal"
         loginStatus = LoginItemService.shared.currentStatus()
         symlinkState = LoginItemService.installedCLISymlinkState()
     }
@@ -409,5 +416,61 @@ private extension SettingsPageView {
         var next = viewModel.config
         transform(&next)
         _ = viewModel.saveConfig(next)
+    }
+
+    var workspaceAutoDiscoverySection: some View {
+        let ignoredCount = viewModel.config.discovery.ignoredDirectories.count
+        return PreferenceGroup("Workspace Service Auto-Discovery") {
+            PreferenceRow(
+                "Daily Auto-Scan",
+                detail: "Scan at most once per day for unregistered runnable services (always requires confirmation).",
+                symbol: "sparkle.magnifyingglass"
+            ) {
+                Toggle("Daily Auto-Scan", isOn: Binding(
+                    get: { viewModel.config.discovery.enabled },
+                    set: { val in mutateConfig { $0.discovery.enabled = val } }
+                ))
+                .toggleStyle(LoftToggleStyle(showsLabel: false))
+                .labelsHidden()
+            }
+            Divider()
+            PreferenceRow(
+                "Scan Directory",
+                detail: "Default folder scanned for local projects (e.g. ~/workspace/personal).",
+                symbol: "folder.badge.gearshape"
+            ) {
+                TextField("~/workspace/personal", text: $discoveryDirDraft)
+                    .loftField(height: 30)
+                    .frame(width: 210)
+                    .onSubmit { saveDiscoveryDir() }
+                Button("Save") { saveDiscoveryDir() }
+                    .buttonStyle(LoftButtonStyle(role: .secondary, compact: true))
+                Button(viewModel.isDiscoveringWorkspace ? "Scanning…" : "Scan Now") {
+                    saveDiscoveryDir()
+                    Task { _ = await viewModel.runWorkspaceDiscovery(isAutomatic: false) }
+                }
+                .buttonStyle(LoftButtonStyle(role: .primary, compact: true))
+                .disabled(viewModel.isDiscoveringWorkspace)
+            }
+            if ignoredCount > 0 {
+                Divider()
+                PreferenceRow(
+                    "Ignored Directories",
+                    detail: "\(ignoredCount) directory(ies) hidden from discovery suggestions.",
+                    symbol: "eye.slash"
+                ) {
+                    Button("Clear Ignored (\(ignoredCount))") {
+                        viewModel.clearIgnoredDiscoveryDirectories()
+                    }
+                    .buttonStyle(LoftButtonStyle(role: .secondary, compact: true))
+                }
+            }
+        }
+    }
+
+    func saveDiscoveryDir() {
+        let trimmed = discoveryDirDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        mutateConfig { $0.discovery.scanDirectories = [trimmed] }
     }
 }

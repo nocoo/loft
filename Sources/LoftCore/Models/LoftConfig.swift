@@ -241,6 +241,50 @@ public struct UIConfig: Sendable, Codable, Equatable {
     }
 }
 
+public struct DiscoveryConfig: Sendable, Codable, Equatable {
+    public var enabled: Bool
+    public var scanDirectories: [String]
+    public var ignoredDirectories: [String]
+    public var lastAutoScanEpochSec: Int64?
+
+    public static let `default` = DiscoveryConfig(
+        enabled: true,
+        scanDirectories: ["~/workspace/personal"],
+        ignoredDirectories: [],
+        lastAutoScanEpochSec: nil
+    )
+
+    public init(
+        enabled: Bool = true,
+        scanDirectories: [String] = ["~/workspace/personal"],
+        ignoredDirectories: [String] = [],
+        lastAutoScanEpochSec: Int64? = nil
+    ) {
+        self.enabled = enabled
+        self.scanDirectories = scanDirectories
+        self.ignoredDirectories = ignoredDirectories
+        self.lastAutoScanEpochSec = lastAutoScanEpochSec
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case enabled
+        case scanDirectories
+        case ignoredDirectories
+        case lastAutoScanEpochSec
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = DiscoveryConfig.default
+        self.enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? defaults.enabled
+        self.scanDirectories = try container.decodeIfPresent([String].self, forKey: .scanDirectories)
+            ?? defaults.scanDirectories
+        self.ignoredDirectories = try container.decodeIfPresent([String].self, forKey: .ignoredDirectories)
+            ?? defaults.ignoredDirectories
+        self.lastAutoScanEpochSec = try container.decodeIfPresent(Int64.self, forKey: .lastAutoScanEpochSec)
+    }
+}
+
 public struct LoftConfig: Sendable, Codable, Equatable {
     public static let currentSchemaVersion = 1
 
@@ -251,6 +295,7 @@ public struct LoftConfig: Sendable, Codable, Equatable {
     public var alerts: AlertRuleConfig
     public var termination: TerminationConfig
     public var ui: UIConfig
+    public var discovery: DiscoveryConfig
 
     public static let `default` = LoftConfig(
         schemaVersion: LoftConfig.currentSchemaVersion,
@@ -259,7 +304,8 @@ public struct LoftConfig: Sendable, Codable, Equatable {
         caddy: .default,
         alerts: .default,
         termination: .default,
-        ui: .default
+        ui: .default,
+        discovery: .default
     )
 
     public init(
@@ -269,7 +315,8 @@ public struct LoftConfig: Sendable, Codable, Equatable {
         caddy: CaddyConfig = .default,
         alerts: AlertRuleConfig = .default,
         termination: TerminationConfig = .default,
-        ui: UIConfig = .default
+        ui: UIConfig = .default,
+        discovery: DiscoveryConfig = .default
     ) {
         self.schemaVersion = schemaVersion
         self.scan = scan
@@ -278,5 +325,32 @@ public struct LoftConfig: Sendable, Codable, Equatable {
         self.alerts = alerts
         self.termination = termination
         self.ui = ui
+        self.discovery = discovery
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion
+        case scan
+        case ownership
+        case caddy
+        case alerts
+        case termination
+        case ui
+        case discovery
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = LoftConfig.default
+        self.schemaVersion = try container.decodeIfPresent(Int.self, forKey: .schemaVersion)
+            ?? defaults.schemaVersion
+        self.scan = try container.decodeIfPresent(ScanConfig.self, forKey: .scan) ?? defaults.scan
+        self.ownership = try container.decodeIfPresent(OwnershipConfig.self, forKey: .ownership) ?? defaults.ownership
+        self.caddy = try container.decodeIfPresent(CaddyConfig.self, forKey: .caddy) ?? defaults.caddy
+        self.alerts = try container.decodeIfPresent(AlertRuleConfig.self, forKey: .alerts) ?? defaults.alerts
+        self.termination = try container.decodeIfPresent(TerminationConfig.self, forKey: .termination)
+            ?? defaults.termination
+        self.ui = try container.decodeIfPresent(UIConfig.self, forKey: .ui) ?? defaults.ui
+        self.discovery = try container.decodeIfPresent(DiscoveryConfig.self, forKey: .discovery) ?? defaults.discovery
     }
 }

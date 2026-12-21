@@ -22,6 +22,7 @@ public enum CLIRouter {
         "caddy": { rest, _ in try parseCaddy(rest) },
         "config": { rest, _ in try parseConfig(rest) },
         "doctor": { rest, _ in try rejectExtraArgs(rest, cmd: "doctor"); return .doctor },
+        "discover": { rest, _ in .discover(directories: rest) },
         "schema": { rest, _ in .schema(target: try parseSchema(rest)) },
         "skill": { rest, _ in try rejectExtraArgs(rest, cmd: "skill"); return .skill },
         "help": { _, _ in .help }

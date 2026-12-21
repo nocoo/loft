@@ -47,6 +47,10 @@ public final class LoftViewModel {
     public var isMainWindowVisible: Bool = false
     public private(set) var isRefreshing: Bool = false
     public private(set) var latestGeneration: Int = 0
+    public internal(set) var discoveredCandidates: [DiscoveredServiceCandidate] = []
+    public internal(set) var lastDiscoveryReport: WorkspaceDiscoveryReport?
+    public internal(set) var isDiscoveringWorkspace: Bool = false
+    public var discoveryPromptDismissed: Bool = false
     public private(set) var alertCooldowns: [String: Date] = [:]
     public var onAlertTriggered: (@MainActor (AlertItem) -> Void)?
 

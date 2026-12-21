@@ -42,6 +42,7 @@ final class WorkspaceRouter {
     var selectedServiceID: String?
     var editingServiceID: String?
     var showAddServiceSheet = false
+    var showDiscoverSheet = false
 }
 
 struct MainWindowRootView: View {
@@ -116,6 +117,10 @@ struct MainWindowRootView: View {
                     router.selectedTab = .services
                     router.showAddServiceSheet = true
                 },
+                onOpenDiscover: {
+                    router.selectedTab = .services
+                    router.showDiscoverSheet = true
+                },
                 onSaveGroup: onSaveGroup
             )
         case .services:
@@ -123,7 +128,8 @@ struct MainWindowRootView: View {
                 viewModel: viewModel,
                 selectedServiceID: $router.selectedServiceID,
                 editingServiceID: $router.editingServiceID,
-                showAddSheet: $router.showAddServiceSheet
+                showAddSheet: $router.showAddServiceSheet,
+                showDiscoverSheet: $router.showDiscoverSheet
             )
         case .caddy:
             CaddyPageView(viewModel: viewModel) {

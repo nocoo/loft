@@ -11,6 +11,7 @@ public enum CLIOutputFormatter {
       ls | ps [--mine|--dev|--managed|--background|--all|--alerts] [--sort mem|cpu|port|age] [--flat]
       inspect <target> [--sample <sec>]
       alerts [--sample <sec>]
+      discover [dir...]
       caddy status | routes [--port <p>]
 
     Process Safety & Cleanup:
@@ -53,6 +54,24 @@ public enum CLIOutputFormatter {
         }
         let caddyText = caddy.reachable ? "Caddy reachable (\(caddy.routeCount) routes)" : "Caddy offline"
         lines.append("-- \(caddyText)")
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    public static func formatDiscovery(_ report: WorkspaceDiscoveryReport) -> String {
+        if report.candidates.isEmpty {
+            let dirs = report.scannedDirectories.joined(separator: ", ")
+            return "No unregistered service candidates found in \(dirs.isEmpty ? "target directories" : dirs).\n"
+        }
+        var lines: [String] = []
+        for item in report.candidates {
+            let cmd = item.suggestedCommand.joined(separator: " ")
+            let ports = item.suggestedPorts.map { ":\($0)" }.joined(separator: ",")
+            let urlPart = item.matchedCaddyURL.map { " [\($0)]" } ?? ""
+            let portPart = ports.isEmpty ? "" : " \(ports)"
+            let summary = "\(item.suggestedName) (id:\(item.suggestedID))\(portPart)\(urlPart)"
+            lines.append("\(summary) — \(cmd) (\(item.rootPath))")
+        }
+        lines.append("-- \(report.candidates.count) candidate(s) from \(report.inspectedProjectCount) inspected dir(s)")
         return lines.joined(separator: "\n") + "\n"
     }
 

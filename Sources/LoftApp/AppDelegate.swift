@@ -54,6 +54,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         startControlSocket()
         startAutoStartServices()
         startPollingLoop()
+        scheduleDailyWorkspaceDiscovery()
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -346,6 +347,15 @@ private extension AppDelegate {
             for svc in viewModel.services where svc.mode == .loft && svc.autoStartWithLoft {
                 await viewModel.startService(id: svc.id)
             }
+        }
+    }
+
+    func scheduleDailyWorkspaceDiscovery() {
+        Task { [weak self] in
+            // Wait briefly for the initial telemetry + Caddy route scan so discovery can match Caddy domains.
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard let self else { return }
+            _ = await self.viewModel.runWorkspaceDiscovery(isAutomatic: true)
         }
     }
 

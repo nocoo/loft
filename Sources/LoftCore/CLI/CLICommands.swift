@@ -135,9 +135,36 @@ public enum CLIApplication {
             return try await runConfigCommand(command, json: flags.json, context: context)
         case .doctor:
             return try await runDoctor(json: flags.json, context: context)
+        case let .discover(directories):
+            return try await runDiscover(directories: directories, json: flags.json, context: context)
         default:
             return try await dispatchServiceCommand(command: command, flags: flags, context: context)
         }
+    }
+
+    static func runDiscover(
+        directories: [String],
+        json: Bool,
+        context: CLIRuntimeContext
+    ) async throws -> CLIExecutionResult {
+        let config = try context.configStore.load()
+        let services = try context.serviceStore.load().services
+        let caddyStatus = config.caddy.enabled
+            ? await context.caddyClient.fetchStatus(config: config.caddy, caddyListeningPorts: [])
+            : CaddyStatus()
+        let targetDirs = directories.isEmpty ? config.discovery.scanDirectories : directories
+        let report = WorkspaceDiscoveryScanner.scan(
+            directories: targetDirs,
+            registeredServices: services,
+            ignoredDirectories: config.discovery.ignoredDirectories,
+            caddyRoutes: caddyStatus.routes,
+            projectRoots: config.ownership.projectRoots,
+            now: context.clock.nowDate()
+        )
+        let out = json
+            ? CLIJSON.encodeEnvelope(command: "discover", data: report, date: context.clock.nowDate())
+            : CLIOutputFormatter.formatDiscovery(report)
+        return CLIExecutionResult(exitCode: 0, stdout: out)
     }
 
     static func scanFresh(

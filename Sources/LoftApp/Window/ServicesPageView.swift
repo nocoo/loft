@@ -30,6 +30,7 @@ struct ServicesPageView: View {
     @Binding var selectedServiceID: String?
     @Binding var editingServiceID: String?
     @Binding var showAddSheet: Bool
+    @Binding var showDiscoverSheet: Bool
 
     @State private var listSort: ServiceListSort = .priority
     @State private var sortAscending = true
@@ -47,6 +48,15 @@ struct ServicesPageView: View {
                 subtitle: "\(viewModel.managedRunningCount) running · \(viewModel.managedTotalCount) registered"
             ) {
                 Button {
+                    showDiscoverSheet = true
+                } label: {
+                    let count = viewModel.discoveredCandidates.count
+                    let title = count > 0 ? "Discover (\(count))" : "Discover…"
+                    Label(title, systemImage: "sparkle.magnifyingglass")
+                }
+                .buttonStyle(LoftButtonStyle(role: .secondary, compact: true))
+
+                Button {
                     showAddSheet = true
                 } label: {
                     Label("Register Service", systemImage: "plus")
@@ -61,6 +71,10 @@ struct ServicesPageView: View {
                 )
             }
 
+            if !viewModel.discoveredCandidates.isEmpty && !viewModel.discoveryPromptDismissed {
+                discoveryBanner
+            }
+
             HStack(spacing: 14) {
                 serviceListPane
                     .frame(width: 296)
@@ -72,6 +86,9 @@ struct ServicesPageView: View {
         .sheet(isPresented: $showAddSheet) {
             AddServiceSheetView(viewModel: viewModel, selectedServiceID: $selectedServiceID)
         }
+        .sheet(isPresented: $showDiscoverSheet) {
+            DiscoverServicesSheetView(viewModel: viewModel, selectedServiceID: $selectedServiceID)
+        }
         .sheet(item: Binding(
             get: { editingServiceID.flatMap { id in viewModel.services.first { $0.id == id } } },
             set: { editingServiceID = $0?.id }
@@ -81,8 +98,33 @@ struct ServicesPageView: View {
         .onAppear { ensureValidSelection() }
         .onChange(of: viewModel.services) { _, _ in ensureValidSelection() }
     }
+}
 
-    private var serviceListPane: some View {
+private extension ServicesPageView {
+    var discoveryBanner: some View {
+        let count = viewModel.discoveredCandidates.count
+        let dir = viewModel.config.discovery.scanDirectories.first ?? "~/workspace/personal"
+        return HStack(spacing: 10) {
+            Image(systemName: "sparkle.magnifyingglass")
+                .foregroundStyle(LoftPalette.accent)
+            Text("Found \(count) unregistered service candidate\(count == 1 ? "" : "s") in \(dir).")
+                .font(LoftPalette.label)
+            Spacer()
+            Button("Review & Register…") { showDiscoverSheet = true }
+                .buttonStyle(LoftButtonStyle(role: .primary, compact: true))
+            Button("Dismiss") { viewModel.dismissDiscoveryPrompt() }
+                .buttonStyle(LoftButtonStyle(role: .secondary, compact: true))
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(LoftPalette.accent.opacity(0.11), in: .rect(cornerRadius: 13, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .strokeBorder(LoftPalette.accent.opacity(0.28), lineWidth: 0.7)
+        }
+    }
+
+    var serviceListPane: some View {
         VStack(alignment: .leading, spacing: 0) {
             if !viewModel.services.isEmpty {
                 serviceSortHeader

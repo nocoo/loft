@@ -156,6 +156,7 @@ public enum CLICommand: Sendable, Equatable {
     case configReset(yes: Bool)
     case configPath
     case doctor
+    case discover(directories: [String])
     case schema(target: String)
     case skill
     case help

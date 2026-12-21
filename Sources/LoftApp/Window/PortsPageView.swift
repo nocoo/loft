@@ -7,6 +7,7 @@ struct PortsPageView: View {
     let onEditService: (ServiceDefinition) -> Void
     let onOpenCaddy: () -> Void
     let onOpenAddService: () -> Void
+    let onOpenDiscover: () -> Void
     let onSaveGroup: (ServiceGroup) -> Void
 
     @FocusState private var searchFocused: Bool
@@ -17,6 +18,7 @@ struct PortsPageView: View {
         VStack(alignment: .leading, spacing: 14) {
             headerSection(hiddenSystem: display.hiddenSystemCount)
             telemetryStrip
+            discoveryBannerIfNeeded
             cleanBannerIfNeeded
             filterControls(display: display)
             processTable(items: display.groups)
@@ -134,6 +136,31 @@ struct PortsPageView: View {
                 .strokeBorder(.white.opacity(0.14), lineWidth: 0.7)
         }
         .onHover { heroHovered = $0 }
+    }
+
+    @ViewBuilder
+    private var discoveryBannerIfNeeded: some View {
+        if !viewModel.discoveredCandidates.isEmpty && !viewModel.discoveryPromptDismissed {
+            let count = viewModel.discoveredCandidates.count
+            let dir = viewModel.config.discovery.scanDirectories.first ?? "~/workspace/personal"
+            HStack(spacing: 10) {
+                Image(systemName: "sparkle.magnifyingglass").foregroundStyle(LoftPalette.accent)
+                Text("Found \(count) unregistered service candidate\(count == 1 ? "" : "s") in \(dir).")
+                    .font(LoftPalette.label)
+                Spacer()
+                Button("Review & Register…", action: onOpenDiscover)
+                    .buttonStyle(LoftButtonStyle(role: .primary, compact: true))
+                Button("Dismiss") { viewModel.dismissDiscoveryPrompt() }
+                    .buttonStyle(LoftButtonStyle(role: .secondary, compact: true))
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(LoftPalette.accent.opacity(0.11), in: .rect(cornerRadius: 13, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .strokeBorder(LoftPalette.accent.opacity(0.28), lineWidth: 0.7)
+            }
+        }
     }
 
     @ViewBuilder
