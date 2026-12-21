@@ -281,6 +281,13 @@ extension LoftViewModel {
         }
     }
 
+    public static func resourcePressureScore(for group: ServiceGroup?) -> Double {
+        guard let group else { return 0 }
+        let memMB = Double(group.totalFootprintBytes) / (1024 * 1024)
+        let cpu = max(0, group.totalCPUPercent ?? 0)
+        return memMB + cpu * 20.0
+    }
+
     private func compareImportance(
         _ lhs: ServiceGroup,
         _ rhs: ServiceGroup,
@@ -290,8 +297,10 @@ extension LoftViewModel {
         let lRank = importanceRank(lhs, alertMap: alertMap)
         let rRank = importanceRank(rhs, alertMap: alertMap)
         if lRank != rRank { return ascending ? lRank > rRank : lRank < rRank }
-        if let memCmp = compareUInt64(lhs.totalFootprintBytes, rhs.totalFootprintBytes, ascending: ascending) {
-            return memCmp
+        let lScore = Self.resourcePressureScore(for: lhs)
+        let rScore = Self.resourcePressureScore(for: rhs)
+        if let loadCmp = compareDouble(lScore, rScore, ascending: ascending) {
+            return loadCmp
         }
         if lhs.listeningSockets.count != rhs.listeningSockets.count {
             return lhs.listeningSockets.count > rhs.listeningSockets.count
@@ -333,11 +342,11 @@ extension LoftViewModel {
             return serviceImportanceRank(group.serviceState)
         case .dev:
             let isHot = group.isOwnProject && (!group.listeningSockets.isEmpty || !group.caddyRoutes.isEmpty)
-            return isHot ? 6 : 7
+            return isHot ? 5 : 6
         case .background:
-            return group.isOwnProject ? 8 : 9
+            return group.isOwnProject ? 7 : 8
         case .otherPorts:
-            return group.listeningSockets.isEmpty ? 11 : 10
+            return group.listeningSockets.isEmpty ? 10 : 8
         }
     }
 
@@ -346,7 +355,7 @@ extension LoftViewModel {
         case .portConflict, .ambiguous: return 2
         case .runningManaged: return 3
         case .runningExternal: return 4
-        case .stopped, .none: return 5
+        case .stopped, .none: return 9
         }
     }
 

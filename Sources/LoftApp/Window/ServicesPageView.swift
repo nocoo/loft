@@ -299,9 +299,9 @@ struct ServicesPageView: View {
             let lr = priorityRank(for: lg)
             let rr = priorityRank(for: rg)
             if lr != rr { return lr < rr ? .orderedAscending : .orderedDescending }
-            let lm = lg?.totalFootprintBytes ?? 0
-            let rm = rg?.totalFootprintBytes ?? 0
-            if lm != rm { return lm > rm ? .orderedAscending : .orderedDescending }
+            let lScore = LoftViewModel.resourcePressureScore(for: lg)
+            let rScore = LoftViewModel.resourcePressureScore(for: rg)
+            if lScore != rScore { return lScore > rScore ? .orderedAscending : .orderedDescending }
             return lhs.name.localizedCaseInsensitiveCompare(rhs.name)
         case .name:
             return lhs.name.localizedCaseInsensitiveCompare(rhs.name)

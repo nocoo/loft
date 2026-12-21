@@ -195,6 +195,37 @@ final class SystemFilterAndPrioritySortTests: XCTestCase {
         vm.dismissActionNotice()
         XCTAssertNil(vm.actionNotice)
     }
+
+    @MainActor
+    func testRunningItemsRankAboveStoppedServicesAndSortByResourcePressure() {
+        let vm = makeViewModel()
+        let stoppedSvc = makeManagedGroup(id: "stopped", state: .stopped, memMB: 0, cpu: 0)
+        let hotCPUSvc = makeManagedGroup(id: "hotcpu", state: .runningManaged, memMB: 80, cpu: 45.0, port: 7001)
+        let heavyMemSvc = makeManagedGroup(id: "heavymem", state: .runningManaged, memMB: 1500, cpu: 1.0, port: 7002)
+        let idleSvc = makeManagedGroup(id: "idle", state: .runningManaged, memMB: 200, cpu: 0.2, port: 7003)
+        let devTree = makeTree(pid: 104, exe: "/opt/bin/bun", port: 7024)
+        let devGroup = makeMetricGroup(
+            key: "dev:running",
+            section: .dev,
+            title: "RunningDev",
+            tree: devTree,
+            metrics: (120 * 1024 * 1024, 2.0)
+        )
+        let snap = ScanSnapshot(
+            generation: 2,
+            coverage: ScanCoverage(),
+            groups: [stoppedSvc, idleSvc, devGroup, hotCPUSvc, heavyMemSvc],
+            alerts: [],
+            caddyStatus: CaddyStatus(),
+            launchdAvailability: .available
+        )
+        _ = vm.applySnapshot(snap)
+        XCTAssertEqual(
+            vm.popoverDisplayData().groups.map(\.projectKey),
+            ["service:heavymem", "service:hotcpu", "service:idle", "dev:running", "service:stopped"]
+        )
+        XCTAssertEqual(LoftViewModel.resourcePressureScore(for: nil), 0)
+    }
 }
 
 private extension SystemFilterAndPrioritySortTests {
@@ -277,6 +308,29 @@ private extension SystemFilterAndPrioritySortTests {
 
     func makeSimpleGroup(key: String, section: ServiceSection, tree: ProcessTree) -> ServiceGroup {
         ServiceGroup(projectKey: key, section: section, title: key, isOwnProject: false, trees: [tree])
+    }
+
+    func makeManagedGroup(
+        id: String,
+        state: ServiceRuntimeState,
+        memMB: UInt64,
+        cpu: Double,
+        port: Int? = nil
+    ) -> ServiceGroup {
+        let def = ServiceDefinition(id: id, name: id, mode: .loft, cwd: "/tmp", command: ["bun"])
+        let tree = port.map { makeTree(pid: Int32($0), exe: "/opt/bin/bun", port: $0) }
+        return ServiceGroup(
+            projectKey: "service:\(id)",
+            section: .services,
+            title: id,
+            isOwnProject: true,
+            serviceDefinition: def,
+            serviceState: state,
+            trees: tree.map { [$0] } ?? [],
+            totalFootprintBytes: memMB * 1024 * 1024,
+            totalCPUPercent: tree == nil ? nil : cpu,
+            listeningSockets: tree?.listeningSockets ?? []
+        )
     }
 
     func makeMetricGroup(
