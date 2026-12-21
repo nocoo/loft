@@ -307,9 +307,38 @@ final class HexlyEdgeCoverageTests: XCTestCase {
         XCTAssertEqual(roundTree, tree)
         XCTAssertEqual(roundTree.root, node)
         XCTAssertEqual(roundTree.listeningSockets, [sock])
+        XCTAssertFalse(node.id.isEmpty)
+        let raw = RawProcessInfo(pid: 9, ppid: 1, pgid: 9, uid: 501, comm: "demo", startTimeEpochUs: 1)
+        XCTAssertEqual(raw.commandLine, "demo")
     }
 
-    private func makePNG() -> Data {
+    @MainActor
+    func testDecoderFallbacksAndEmptyViewModelTelemetryCoverage() throws {
+        let empty = Data("{}".utf8)
+        XCTAssertEqual(try JSONDecoder().decode(UIConfig.self, from: empty), .default)
+        XCTAssertEqual(try JSONDecoder().decode(DiscoveryConfig.self, from: empty), .default)
+        XCTAssertEqual(try JSONDecoder().decode(ScanCoverage.self, from: empty), ScanCoverage())
+
+        let vm = makeVM(transport: StubEdgeTransport())
+        XCTAssertFalse(vm.hasCriticalAlert)
+        XCTAssertFalse(vm.hasWarningAlert)
+        XCTAssertTrue(vm.allAlerts.isEmpty)
+        XCTAssertNil(vm.healthScore)
+        XCTAssertEqual(vm.healthLabel, "Scanning…")
+        XCTAssertEqual(vm.peakFootprintBytes, 0)
+        XCTAssertEqual(vm.totalActiveCPUPercent, 0)
+        XCTAssertEqual(vm.groupCount(for: .dev), 0)
+        XCTAssertNil(vm.topCPUGroup)
+        XCTAssertFalse(vm.context.paths.iconFileURL(for: "app", ext: "png").path.isEmpty)
+        XCTAssertEqual(try vm.context.configStore.getValue(key: "scan.showNonListeningManaged"), "true")
+        XCTAssertEqual(try vm.context.configStore.getValue(key: "ownership.loginPathOverride"), "null")
+        XCTAssertTrue((try vm.context.configStore.getValue(key: "ownership.codingAgents")).contains("Claude"))
+        XCTAssertTrue((try vm.context.configStore.getValue(key: "ownership.launchers")).contains("zsh"))
+    }
+}
+
+private extension HexlyEdgeCoverageTests {
+    func makePNG() -> Data {
         let space = CGColorSpaceCreateDeviceRGB()
         var px = [UInt8](repeating: 255, count: 4 * 4 * 4)
         let ctx = CGContext(
@@ -332,7 +361,7 @@ final class HexlyEdgeCoverageTests: XCTestCase {
     }
 
     @MainActor
-    private func makeVM(transport: StubEdgeTransport) -> LoftViewModel {
+    func makeVM(transport: StubEdgeTransport) -> LoftViewModel {
         let paths = ConfigPaths(
             configDir: tmpDir.appendingPathComponent("cfg"),
             logDir: tmpDir.appendingPathComponent("logs"),
