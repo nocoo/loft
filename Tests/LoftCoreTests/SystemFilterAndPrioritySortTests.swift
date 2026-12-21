@@ -222,7 +222,7 @@ final class SystemFilterAndPrioritySortTests: XCTestCase {
         _ = vm.applySnapshot(snap)
         XCTAssertEqual(
             vm.popoverDisplayData().groups.map(\.projectKey),
-            ["service:heavymem", "service:hotcpu", "service:idle", "dev:running", "service:stopped"]
+            ["service:heavymem", "service:hotcpu", "service:idle", "service:stopped", "dev:running"]
         )
         XCTAssertEqual(LoftViewModel.resourcePressureScore(for: nil), 0)
     }

@@ -342,11 +342,11 @@ extension LoftViewModel {
             return serviceImportanceRank(group.serviceState)
         case .dev:
             let isHot = group.isOwnProject && (!group.listeningSockets.isEmpty || !group.caddyRoutes.isEmpty)
-            return isHot ? 5 : 6
+            return isHot ? 6 : 7
         case .background:
-            return group.isOwnProject ? 7 : 8
+            return group.isOwnProject ? 8 : 9
         case .otherPorts:
-            return group.listeningSockets.isEmpty ? 10 : 8
+            return group.listeningSockets.isEmpty ? 11 : 10
         }
     }
 
@@ -355,7 +355,7 @@ extension LoftViewModel {
         case .portConflict, .ambiguous: return 2
         case .runningManaged: return 3
         case .runningExternal: return 4
-        case .stopped, .none: return 9
+        case .stopped, .none: return 5
         }
     }
 
