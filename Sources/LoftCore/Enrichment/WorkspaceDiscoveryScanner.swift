@@ -287,14 +287,16 @@ private extension WorkspaceDiscoveryScanner {
     static func matchCaddyURL(slug: String, ports: [Int], routes: [CaddyRoute]) -> String? {
         let portSet = Set(ports)
         if let portMatch = routes.first(where: { $0.upstreamPort.map { portSet.contains($0) } == true }) {
-            return "\(portMatch.routeProtocol.rawValue)://\(portMatch.host)"
+            let scheme = portMatch.routeProtocol == .http ? "http" : "https"
+            return "\(scheme)://\(portMatch.host)"
         }
         let loweredSlug = slug.lowercased()
         guard loweredSlug.count >= 2 else { return nil }
         if let hostMatch = routes.first(where: {
             $0.host.split(separator: ".").first?.lowercased() == loweredSlug
         }) {
-            return "\(hostMatch.routeProtocol.rawValue)://\(hostMatch.host)"
+            let scheme = hostMatch.routeProtocol == .http ? "http" : "https"
+            return "\(scheme)://\(hostMatch.host)"
         }
         return nil
     }
