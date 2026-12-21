@@ -249,6 +249,66 @@ final class HexlyEdgeCoverageTests: XCTestCase {
         if case .success = await vm.updateService(missing) { XCTFail("Expected notFound for missing service") }
     }
 
+    func testConfigCodableEquatableCoverage() throws {
+        let enc = JSONEncoder()
+        let dec = JSONDecoder()
+        let cfg = LoftConfig(
+            scan: ScanConfig(backgroundIntervalSec: 10, foregroundIntervalSec: 3, includeSystemPorts: true),
+            ownership: OwnershipConfig(projectRoots: ["~/code"], ownLaunchdPrefixes: ["com.me."]),
+            caddy: CaddyConfig(enabled: false, adminURL: "http://127.0.0.1:2020", routeRefreshSec: 15),
+            alerts: AlertRuleConfig(memoryWarnMB: 2048, memoryCriticalMB: 4096, cpuWarnPercent: 75),
+            termination: TerminationConfig(gracefulTimeoutSec: 5, onQuitManagedPolicy: .detach),
+            ui: UIConfig(menuBarFormat: .count, launchAtLogin: true, defaultSort: .memoryDesc),
+            discovery: DiscoveryConfig(enabled: false, scanDirectories: ["~/p"], ignoredDirectories: ["/tmp/x"])
+        )
+        let roundCfg = try dec.decode(LoftConfig.self, from: try enc.encode(cfg))
+        XCTAssertEqual(roundCfg, cfg)
+        XCTAssertNotEqual(roundCfg, LoftConfig.default)
+        XCTAssertEqual(roundCfg.scan, cfg.scan)
+        XCTAssertEqual(roundCfg.ownership, cfg.ownership)
+        XCTAssertEqual(roundCfg.caddy, cfg.caddy)
+        XCTAssertEqual(roundCfg.alerts, cfg.alerts)
+        XCTAssertEqual(roundCfg.termination, cfg.termination)
+        XCTAssertEqual(roundCfg.ui, cfg.ui)
+        XCTAssertEqual(roundCfg.discovery, cfg.discovery)
+    }
+
+    func testProcessModelCodableEquatableCoverage() throws {
+        let enc = JSONEncoder()
+        let dec = JSONDecoder()
+        let sock = ListeningSocket(port: 8080, addresses: ["127.0.0.1"])
+        let node = ProcessNode(
+            pid: 42,
+            ppid: 1,
+            pgid: 42,
+            uid: 501,
+            startTimeEpochUs: 100,
+            name: "bun",
+            executablePath: "/opt/homebrew/bin/bun",
+            arguments: ["run", "dev"],
+            commandLine: "bun run dev",
+            cwd: "/tmp/app",
+            footprintBytes: 1024,
+            cpuPercent: 12.5,
+            listeningSockets: [sock],
+            role: .normal,
+            isLeaf: true,
+            children: []
+        )
+        let tree = ProcessTree(
+            root: node,
+            allNodes: [node],
+            totalFootprintBytes: 1024,
+            totalCPUPercent: 12.5,
+            listeningSockets: [sock],
+            origin: OriginInfo(kind: .terminal, label: "zsh")
+        )
+        let roundTree = try dec.decode(ProcessTree.self, from: try enc.encode(tree))
+        XCTAssertEqual(roundTree, tree)
+        XCTAssertEqual(roundTree.root, node)
+        XCTAssertEqual(roundTree.listeningSockets, [sock])
+    }
+
     private func makePNG() -> Data {
         let space = CGColorSpaceCreateDeviceRGB()
         var px = [UInt8](repeating: 255, count: 4 * 4 * 4)
