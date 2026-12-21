@@ -254,7 +254,7 @@ struct PortsPageView: View {
 
 private extension PortsPageView {
     var processTableHeader: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 7) {
             SortableColumnHeader(
                 title: viewModel.sortOrder == .nameAsc ? "Name" : "Priority / Process",
                 active: viewModel.sortOrder == .importance || viewModel.sortOrder == .nameAsc,
@@ -295,8 +295,8 @@ private extension PortsPageView {
             ) { viewModel.toggleSort(by: .uptimeDesc) }
                 .frame(width: LoftPalette.uptimeColWidth, alignment: .trailing)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
     }
 
     @ViewBuilder
@@ -320,7 +320,7 @@ private extension PortsPageView {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView {
-                LazyVStack(spacing: 2) {
+                LazyVStack(spacing: 1) {
                     ForEach(items) { group in
                         ProcessGroupRowView(
                             group: group,

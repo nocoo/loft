@@ -250,7 +250,7 @@ struct ServiceDetailInspector: View {
                 if !service.expectedPorts.isEmpty || service.autoStartWithLoft {
                     LoftFlowLayout(horizontalSpacing: 6, verticalSpacing: 5) {
                         ForEach(service.expectedPorts, id: \.self) { port in
-                            Text(":\(port)")
+                            Text(verbatim: ":\(port)")
                                 .font(.system(size: 11, weight: .medium, design: .monospaced))
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2)

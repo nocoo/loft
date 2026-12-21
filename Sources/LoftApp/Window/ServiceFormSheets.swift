@@ -193,7 +193,7 @@ private extension AddServiceSheetView {
                     .font(.system(size: 12, weight: .semibold))
                     .fixedSize(horizontal: true, vertical: false)
                 if let port = group.listeningSockets.first?.port {
-                    Text(":\(port)")
+                    Text(verbatim: ":\(port)")
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(LoftPalette.accent)
                         .fixedSize(horizontal: true, vertical: false)
@@ -243,7 +243,7 @@ private extension AddServiceSheetView {
                             Text(option.name)
                                 .font(.system(size: 11, weight: active ? .semibold : .medium, design: .monospaced))
                             if let port = option.detectedPort {
-                                Text(":\(port)")
+                                Text(verbatim: ":\(port)")
                                     .font(.system(size: 10, design: .monospaced))
                                     .foregroundStyle(active ? Color.white.opacity(0.85) : LoftPalette.muted)
                             }

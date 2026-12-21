@@ -10,7 +10,7 @@ enum MenuPanelAction {
 }
 
 struct MenuBarPanelView: View {
-    static let width: CGFloat = 520
+    static let width: CGFloat = 548
 
     @Bindable var viewModel: LoftViewModel
     let perform: (MenuPanelAction) -> Void
@@ -23,18 +23,18 @@ struct MenuBarPanelView: View {
 
     var body: some View {
         let display = viewModel.popoverDisplayData()
-        VStack(spacing: 11) {
+        VStack(spacing: 8) {
             topHeader
             heroBanner
             TelemetryTrendsView(viewModel: viewModel, compact: true)
-                .padding(.horizontal, 6)
+                .padding(.horizontal, 4)
             statusBanners
             controlsSection(display: display)
             groupListSection(items: display.groups)
             Divider()
             footerBar
         }
-        .padding(14)
+        .padding(12)
         .frame(width: Self.width)
         .background {
             if reduceTransparency {
@@ -118,8 +118,8 @@ struct MenuBarPanelView: View {
                     .foregroundStyle(.white.opacity(0.75))
             }
             .foregroundStyle(.white)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 13)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
             .background { SignalFieldView(loadFactor: load, compact: true, hovered: heroHovered) }
             .clipShape(.rect(cornerRadius: 16, style: .continuous))
             .overlay {
@@ -232,7 +232,7 @@ struct MenuBarPanelView: View {
 
     private func groupListSection(items: [ServiceGroup]) -> some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
+            HStack(spacing: 7) {
                 SortableColumnHeader(
                     title: viewModel.sortOrder == .nameAsc ? "Name" : "Priority / Process",
                     active: viewModel.sortOrder == .importance || viewModel.sortOrder == .nameAsc,
@@ -258,7 +258,7 @@ struct MenuBarPanelView: View {
                     .frame(width: LoftPalette.cpuColWidth, alignment: .trailing)
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 6)
+            .padding(.vertical, 5)
             Divider()
             tableContent(items: items)
         }
@@ -300,7 +300,7 @@ struct MenuBarPanelView: View {
             .frame(height: 200)
         } else {
             ScrollView {
-                LazyVStack(spacing: 2) {
+                LazyVStack(spacing: 1) {
                     ForEach(items) { group in
                         ProcessGroupRowView(
                             group: group,
@@ -310,10 +310,10 @@ struct MenuBarPanelView: View {
                         )
                     }
                 }
-                .padding(.vertical, 3)
+                .padding(.vertical, 2)
             }
             .scrollBounceBehavior(.basedOnSize)
-            .frame(minHeight: 200, maxHeight: 290)
+            .frame(minHeight: 220, maxHeight: 370)
         }
     }
 }

@@ -64,7 +64,7 @@ final class MenuBarPanelController: NSObject {
         panel = popup
         host.sizingOptions = []
         popup.contentViewController = host
-        let maxHeight = min(640, max(320, top - bounds.minY))
+        let maxHeight = min(720, max(320, top - bounds.minY))
         let fitting = host.sizeThatFits(in: NSSize(width: width, height: maxHeight))
         let height = min(max(ceil(fitting.height), 420), maxHeight)
         let left = min(max(bounds.minX, anchor.midX - width / 2), bounds.maxX - width)

@@ -179,8 +179,8 @@ struct ServicesPageView: View {
                     }
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
             .background(
                 selected ? LoftPalette.accent.opacity(0.14) : Color.clear,
                 in: .rect(cornerRadius: 11, style: .continuous)
@@ -204,7 +204,7 @@ struct ServicesPageView: View {
         if port != nil || mem > 0 {
             LoftFlowLayout(horizontalSpacing: 5, verticalSpacing: 3) {
                 if let port {
-                    Text(":\(port)")
+                    Text(verbatim: ":\(port)")
                         .font(.system(size: 10, weight: .medium, design: .monospaced))
                         .foregroundStyle(LoftPalette.detail)
                         .padding(.horizontal, 5)

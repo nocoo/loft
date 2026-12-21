@@ -21,7 +21,7 @@ struct ProcessGroupRowView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 4) {
             primaryRow
             if isExpanded {
                 ProcessTreeNodesView(group: group, viewModel: viewModel)
@@ -32,8 +32,8 @@ struct ProcessGroupRowView: View {
                 ForceKillCountdownView(group: group, token: token, viewModel: viewModel)
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
         .background(
             LoftPalette.accent.opacity(hovered ? 0.08 : 0),
             in: .rect(cornerRadius: LoftPalette.rowRadius, style: .continuous)
@@ -49,14 +49,15 @@ struct ProcessGroupRowView: View {
     }
 
     private var primaryRow: some View {
-        HStack(alignment: .center, spacing: 10) {
-            GroupIconView(descriptor: group.logo, size: 28)
-            VStack(alignment: .leading, spacing: 3) {
-                LoftFlowLayout(horizontalSpacing: 6, verticalSpacing: 3) {
+        HStack(alignment: .center, spacing: 7) {
+            GroupIconView(descriptor: group.logo, size: 24)
+            VStack(alignment: .leading, spacing: 2) {
+                LoftFlowLayout(horizontalSpacing: 5, verticalSpacing: 2) {
                     Text(group.title)
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 12.5, weight: .semibold))
                         .fixedSize(horizontal: false, vertical: true)
                     serviceModeBadge
+                    originBadge
                 }
                 subtitleStrip
             }
@@ -69,20 +70,20 @@ struct ProcessGroupRowView: View {
                     .frame(width: LoftPalette.portColWidth, alignment: .trailing)
             }
             Text(CLIJSON.formatBytes(group.totalFootprintBytes))
-                .font(.system(size: 12, weight: .medium).monospacedDigit())
+                .font(.system(size: 11.5, weight: .medium).monospacedDigit())
                 .foregroundStyle(memoryColor)
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
                 .frame(width: LoftPalette.memColWidth, alignment: .trailing)
             Text(cpuFormatted)
-                .font(.system(size: 12, weight: .medium).monospacedDigit())
+                .font(.system(size: 11.5, weight: .medium).monospacedDigit())
                 .foregroundStyle(cpuColor)
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
                 .frame(width: LoftPalette.cpuColWidth, alignment: .trailing)
             if showExtendedColumns {
                 Text(viewModel.formattedUptime(for: group))
-                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                    .font(.system(size: 11, weight: .medium).monospacedDigit())
                     .foregroundStyle(LoftPalette.detail)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
@@ -93,7 +94,7 @@ struct ProcessGroupRowView: View {
 
     private var quickActions: some View {
         let isStopping = viewModel.stoppingTargets.contains(group.projectKey)
-        return HStack(spacing: 4) {
+        return HStack(spacing: 3) {
             if group.serviceDefinition == nil && group.section == .dev && !group.trees.isEmpty {
                 let multiTree = group.trees.count > 1
                 Button {
@@ -104,9 +105,9 @@ struct ProcessGroupRowView: View {
                     }
                 } label: {
                     Image(systemName: isRegistering ? "hourglass" : "bookmark.fill")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(LoftPalette.accent)
-                        .frame(width: 26, height: 26)
+                        .frame(width: 22, height: 22)
                         .background(LoftPalette.accent.opacity(0.12), in: Circle())
                         .overlay { Circle().strokeBorder(LoftPalette.accent.opacity(0.28), lineWidth: 0.6) }
                         .contentShape(Circle())
@@ -119,9 +120,9 @@ struct ProcessGroupRowView: View {
             if let spec = primaryQuickAction(isStopping: isStopping) {
                 Button(action: spec.action) {
                     Image(systemName: spec.symbol)
-                        .font(.system(size: 10.5, weight: .semibold))
+                        .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(spec.tint)
-                        .frame(width: 26, height: 26)
+                        .frame(width: 22, height: 22)
                         .background(LoftPalette.inset.opacity(0.82), in: Circle())
                         .overlay { Circle().strokeBorder(LoftPalette.edge, lineWidth: 0.6) }
                         .contentShape(Circle())
@@ -197,9 +198,9 @@ struct ProcessGroupRowView: View {
             utilityMenuItems
         } label: {
             Image(systemName: "ellipsis")
-                .font(.system(size: 11, weight: .semibold))
+                .font(.system(size: 10.5, weight: .semibold))
                 .foregroundStyle(hovered ? Color.primary : LoftPalette.detail)
-                .frame(width: 26, height: 26)
+                .frame(width: 22, height: 22)
                 .background(LoftPalette.inset.opacity(hovered ? 0.85 : 0.45), in: Circle())
                 .contentShape(Circle())
         }
@@ -242,7 +243,7 @@ struct ProcessGroupRowView: View {
             }
         }
         ForEach(group.listeningSockets, id: \.port) { sock in
-            Button("Copy Port :\(sock.port)") { copyToPasteboard(":\(sock.port)") }
+            Button("Copy Port :\(String(sock.port))") { copyToPasteboard(":\(sock.port)") }
         }
         if let cwd = group.project?.rootPath ?? group.trees.first?.root.cwd {
             Button("Reveal Folder in Finder") {
@@ -268,29 +269,39 @@ private extension ProcessGroupRowView {
         }
     }
 
+    @ViewBuilder
+    var originBadge: some View {
+        if group.serviceDefinition == nil,
+           let origin = group.trees.first?.origin,
+           origin.kind != .unknown {
+            Text(origin.label)
+                .font(.system(size: 9.5, weight: .medium))
+                .foregroundStyle(LoftPalette.detail)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1)
+                .background(LoftPalette.inset.opacity(0.76), in: Capsule())
+        }
+    }
+
+    @ViewBuilder
     var subtitleStrip: some View {
-        LoftFlowLayout(horizontalSpacing: 6, verticalSpacing: 4) {
-            if group.serviceDefinition == nil,
-               let origin = group.trees.first?.origin,
-               origin.kind != .unknown {
-                Text(origin.label)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(LoftPalette.detail)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1.5)
-                    .background(LoftPalette.inset.opacity(0.76), in: Capsule())
-            }
-            if let route = group.caddyRoutes.first {
-                routeLink(route)
-            }
-            if !showExtendedColumns {
-                inlinePorts(limit: group.caddyRoutes.isEmpty ? 3 : 2)
-            } else if group.caddyRoutes.isEmpty {
-                let count = group.trees.flatMap(\.allNodes).count
-                Text("\(count) proc\(count == 1 ? "" : "s")")
-                    .font(LoftPalette.micro)
-                    .foregroundStyle(LoftPalette.muted)
+        let hasRoute = !group.caddyRoutes.isEmpty
+        let hasPorts = !showExtendedColumns && !group.listeningSockets.isEmpty
+        let showProcCount = showExtendedColumns && !hasRoute
+        if hasRoute || hasPorts || showProcCount {
+            LoftFlowLayout(horizontalSpacing: 5, verticalSpacing: 2) {
+                if let route = group.caddyRoutes.first {
+                    routeLink(route)
+                }
+                if !showExtendedColumns {
+                    inlinePorts(limit: group.caddyRoutes.isEmpty ? 4 : 3)
+                } else if !hasRoute {
+                    let count = group.trees.flatMap(\.allNodes).count
+                    Text("\(count) proc\(count == 1 ? "" : "s")")
+                        .font(LoftPalette.micro)
+                        .foregroundStyle(LoftPalette.muted)
+                }
             }
         }
     }
@@ -319,18 +330,18 @@ private extension ProcessGroupRowView {
     @ViewBuilder
     func inlinePorts(limit: Int) -> some View {
         ForEach(group.listeningSockets.prefix(limit), id: \.port) { sock in
-            Text(sock.isLoopbackOnly ? ":\(sock.port)" : "*:\(sock.port)")
-                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+            Text(verbatim: sock.isLoopbackOnly ? ":\(sock.port)" : "*:\(sock.port)")
+                .font(.system(size: 10, weight: .medium, design: .monospaced))
                 .foregroundStyle(LoftPalette.detail)
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 1.5)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1)
                 .background(LoftPalette.inset.opacity(0.75), in: Capsule())
         }
         if group.listeningSockets.count > limit {
-            Text("+\(group.listeningSockets.count - limit)")
-                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+            Text(verbatim: "+\(group.listeningSockets.count - limit)")
+                .font(.system(size: 10, weight: .medium).monospacedDigit())
                 .foregroundStyle(LoftPalette.muted)
                 .fixedSize(horizontal: true, vertical: false)
         }
@@ -346,8 +357,8 @@ private extension ProcessGroupRowView {
             let first = group.listeningSockets[0]
             let firstLabel = first.isLoopbackOnly ? ":\(first.port)" : "*:\(first.port)"
             let extra = group.listeningSockets.count > 1 ? " +\(group.listeningSockets.count - 1)" : ""
-            Text("\(firstLabel)\(extra)")
-                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+            Text(verbatim: "\(firstLabel)\(extra)")
+                .font(.system(size: 11, weight: .medium, design: .monospaced))
                 .foregroundStyle(LoftPalette.detail)
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
@@ -397,7 +408,7 @@ private struct ProcessTreeNodesView: View {
                             .foregroundStyle(.primary)
                             .lineLimit(2)
                             .fixedSize(horizontal: false, vertical: true)
-                        Text("#\(node.pid)")
+                        Text(verbatim: "#\(node.pid)")
                             .font(.system(size: 10.5, design: .monospaced))
                             .foregroundStyle(LoftPalette.muted)
                             .fixedSize(horizontal: true, vertical: false)
