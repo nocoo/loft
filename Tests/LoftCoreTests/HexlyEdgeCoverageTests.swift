@@ -216,6 +216,10 @@ final class HexlyEdgeCoverageTests: XCTestCase {
         XCTAssertEqual(vm.inspectProjectDirectory(noGitDir.path).suggestedID, "nogit")
         let keyVal = try vm.context.configStore.getValue(key: "ui.autoFetchHexlyIcons")
         XCTAssertEqual(keyVal, "false")
+        XCTAssertEqual(ServiceLifecycleAction.starting.progressLabel, "Starting…")
+        XCTAssertEqual(ServiceLifecycleAction.restarting.progressLabel, "Restarting…")
+        XCTAssertEqual(ServiceLifecycleAction.stopping.progressLabel, "Stopping…")
+        XCTAssertNil(vm.lifecycleTransition(forServiceID: "nogit"))
         let updated = try vm.context.configStore.setValue(key: "ui.autoFetchHexlyIcons", rawValue: "true")
         XCTAssertTrue(updated.ui.autoFetchHexlyIcons)
     }

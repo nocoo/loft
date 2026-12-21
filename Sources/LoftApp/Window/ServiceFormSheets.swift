@@ -398,7 +398,10 @@ private extension AddServiceSheetView {
             case let .success(payload):
                 fetchedIconPayload = payload
                 localCustomIconPath = nil
-                if autoApplyTitle, !displayNameManuallyEdited, !payload.identity.title.isEmpty {
+                if autoApplyTitle,
+                   !displayNameManuallyEdited,
+                   displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   !payload.identity.title.isEmpty {
                     displayName = payload.identity.title
                 }
                 iconStatusText = "Previewing '\(payload.identity.title)' icon from hexly.ai (saved on register)."
@@ -468,7 +471,7 @@ private extension AddServiceSheetView {
         isSaving = true
         let svc = ServiceDefinition(
             id: trimmedID,
-            name: displayName.isEmpty ? trimmedID.capitalized : displayName,
+            name: displayName.isEmpty ? trimmedID : displayName,
             mode: mode,
             cwd: ServiceMatcher.canonicalPath(cwd),
             command: args,

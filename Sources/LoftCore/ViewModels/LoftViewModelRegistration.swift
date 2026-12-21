@@ -1,5 +1,32 @@
 import Foundation
 
+public enum ServiceFormValidator {
+    public static func parsePorts(_ text: String) -> Result<[Int], LoftError> {
+        let rawTokens = text
+            .split(separator: ",", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if rawTokens.count == 1 && rawTokens[0].isEmpty {
+            return .success([])
+        }
+        var seen = Set<Int>()
+        var ports: [Int] = []
+        for token in rawTokens {
+            guard !token.isEmpty else {
+                return .failure(LoftError(code: .invalidArgs, message: "Remove empty commas in expected ports."))
+            }
+            guard let port = Int(token), (1...65535).contains(port) else {
+                return .failure(
+                    LoftError(code: .invalidArgs, message: "Invalid port '\(token)'. Use integers 1–65535.")
+                )
+            }
+            if seen.insert(port).inserted {
+                ports.append(port)
+            }
+        }
+        return .success(ports)
+    }
+}
+
 extension LoftViewModel {
     public func inspectProjectDirectory(_ path: String) -> ProjectRegistrationPreview {
         ProjectRegistrationInspector.inspect(
@@ -109,7 +136,7 @@ extension LoftViewModel {
             return ""
         }
         draft.logoPath = fetched.localIconPath
-        if !fetched.identity.title.isEmpty {
+        if draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !fetched.identity.title.isEmpty {
             draft.name = fetched.identity.title
         }
         return " · icon from hexly.ai"

@@ -65,6 +65,10 @@ struct ServiceDetailInspector: View {
         .onChange(of: service.id) { _, _ in copiedCommand = false }
     }
 
+    private var activeTransition: ServiceLifecycleAction? {
+        viewModel.lifecycleTransition(forServiceID: service.id)
+    }
+
     private func detailHeader(status: ServiceStatusStyle) -> some View {
         HStack(alignment: .top, spacing: 12) {
             GroupIconView(descriptor: iconDescriptor, size: 40)
@@ -77,7 +81,20 @@ struct ServiceDetailInspector: View {
                         text: service.mode == .launchd ? "LaunchAgent" : "Mode A",
                         tint: service.mode == .launchd ? LoftPalette.sapphire : LoftPalette.accent
                     )
-                    StatusPill(text: status.label, tint: status.tint)
+                    if let transition = activeTransition {
+                        HStack(spacing: 5) {
+                            ProgressView().controlSize(.mini)
+                            Text(transition.progressLabel)
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        .foregroundStyle(LoftPalette.accent)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(LoftPalette.accent.opacity(0.14), in: Capsule())
+                        .fixedSize(horizontal: true, vertical: false)
+                    } else {
+                        StatusPill(text: status.label, tint: status.tint)
+                    }
                 }
                 Text("id:\(service.id)")
                     .font(LoftPalette.mono)
@@ -128,7 +145,22 @@ struct ServiceDetailInspector: View {
 
     @ViewBuilder
     private func primaryLifecycleButton(status: ServiceStatusStyle) -> some View {
-        if status.canStop, let group = matchedGroup {
+        if let transition = activeTransition {
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.mini)
+                Text(transition.progressLabel)
+                    .font(.system(size: 12, weight: .semibold))
+            }
+            .foregroundStyle(LoftPalette.accent)
+            .padding(.horizontal, 12)
+            .frame(height: LoftPalette.compactControlHeight)
+            .background(LoftPalette.accent.opacity(0.14), in: .rect(cornerRadius: 10, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(LoftPalette.accent.opacity(0.32), lineWidth: 0.7)
+            }
+            .fixedSize(horizontal: true, vertical: false)
+        } else if status.canStop, let group = matchedGroup {
             Button("Stop") { Task { await viewModel.stopGroup(group) } }
                 .buttonStyle(LoftButtonStyle(role: .destructive, compact: true))
         } else if status.needsAttention {
@@ -143,12 +175,14 @@ struct ServiceDetailInspector: View {
 
     @ViewBuilder
     private func secondaryRestartButton(status: ServiceStatusStyle) -> some View {
-        if status.canTakeover {
-            Button("Takeover") { Task { await viewModel.restartService(id: service.id, takeover: true) } }
-                .buttonStyle(LoftButtonStyle(role: .caution, compact: true))
-        } else if status.canRestart {
-            Button("Restart") { Task { await viewModel.restartService(id: service.id) } }
-                .buttonStyle(LoftButtonStyle(role: .secondary, compact: true))
+        if activeTransition == nil {
+            if status.canTakeover {
+                Button("Takeover") { Task { await viewModel.restartService(id: service.id, takeover: true) } }
+                    .buttonStyle(LoftButtonStyle(role: .caution, compact: true))
+            } else if status.canRestart {
+                Button("Restart") { Task { await viewModel.restartService(id: service.id) } }
+                    .buttonStyle(LoftButtonStyle(role: .secondary, compact: true))
+            }
         }
     }
 

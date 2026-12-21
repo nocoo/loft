@@ -1,32 +1,5 @@
 import Foundation
 
-public enum ServiceFormValidator {
-    public static func parsePorts(_ text: String) -> Result<[Int], LoftError> {
-        let rawTokens = text
-            .split(separator: ",", omittingEmptySubsequences: false)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        if rawTokens.count == 1 && rawTokens[0].isEmpty {
-            return .success([])
-        }
-        var seen = Set<Int>()
-        var ports: [Int] = []
-        for token in rawTokens {
-            guard !token.isEmpty else {
-                return .failure(LoftError(code: .invalidArgs, message: "Remove empty commas in expected ports."))
-            }
-            guard let port = Int(token), (1...65535).contains(port) else {
-                return .failure(
-                    LoftError(code: .invalidArgs, message: "Invalid port '\(token)'. Use integers 1–65535.")
-                )
-            }
-            if seen.insert(port).inserted {
-                ports.append(port)
-            }
-        }
-        return .success(ports)
-    }
-}
-
 public struct CleanPreviewState: Sendable, Equatable {
     public let result: CleanResultData
     public let allowedTargets: Set<CleanTargetIdentity>
@@ -100,33 +73,59 @@ extension LoftViewModel {
     }
 
     public func startService(id: String, takeover: Bool = false) async {
+        guard transitioningServices[id] == nil else { return }
+        setTransitioning(id, action: .starting)
+        defer { setTransitioning(id, action: nil) }
         var args = ["start", id, "--json"]
         if takeover { args.append("--takeover") }
         let res = await CLIApplication.execute(arguments: args) { _ in self.context }
         if res.exitCode != 0 {
             actionError = Self.extractCLIErrorMessage(from: res)
-        } else {
-            actionError = nil
+            await refreshNow(forceLaunchd: true)
+            return
         }
-        await refreshNow(forceLaunchd: true)
+        actionError = nil
+        await refreshAfterStart(serviceID: id)
     }
 
     public func restartService(id: String, takeover: Bool = false) async {
+        guard transitioningServices[id] == nil else { return }
+        setTransitioning(id, action: .restarting)
+        defer { setTransitioning(id, action: nil) }
         var args = ["restart", id, "--json"]
         if takeover { args.append("--takeover") }
         let res = await CLIApplication.execute(arguments: args) { _ in self.context }
         if res.exitCode != 0 {
             actionError = Self.extractCLIErrorMessage(from: res)
-        } else {
-            actionError = nil
+            await refreshNow(forceLaunchd: true)
+            return
         }
+        actionError = nil
+        await refreshAfterStart(serviceID: id)
+    }
+
+    private func refreshAfterStart(serviceID: String) async {
         await refreshNow(forceLaunchd: true)
+        let isRunning = snapshot?.groups.first { $0.serviceDefinition?.id == serviceID }
+            .map { $0.serviceState == .runningManaged || $0.serviceState == .runningExternal } ?? false
+        if !isRunning {
+            try? await context.clock.sleep(nanoseconds: 350_000_000)
+            await refreshNow(forceLaunchd: false)
+        }
     }
 
     public func stopGroup(_ group: ServiceGroup, singlePid: Int32? = nil) async {
         guard !stoppingTargets.contains(group.projectKey) else { return }
         setStopping(group.projectKey, active: true)
-        defer { setStopping(group.projectKey, active: false) }
+        if let svcID = group.serviceDefinition?.id, singlePid == nil {
+            setTransitioning(svcID, action: .stopping)
+        }
+        defer {
+            setStopping(group.projectKey, active: false)
+            if let svcID = group.serviceDefinition?.id, singlePid == nil {
+                setTransitioning(svcID, action: nil)
+            }
+        }
         do {
             let effectiveSvc = try reconcileAndReloadServiceForStop(group.serviceDefinition)
             if let svc = effectiveSvc, svc.mode == .launchd, singlePid == nil {

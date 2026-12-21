@@ -167,17 +167,7 @@ struct ServicesPageView: View {
                     serviceRowBadges(svc: svc, matched: matched)
                 }
                 Spacer(minLength: 4)
-                VStack(alignment: .trailing, spacing: 5) {
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(status.tint)
-                            .frame(width: 7, height: 7)
-                        StatusPill(
-                            text: svc.mode == .launchd ? "Launchd" : "Loft",
-                            tint: svc.mode == .launchd ? LoftPalette.sapphire : LoftPalette.accent
-                        )
-                    }
-                }
+                serviceRowStatusIndicator(svc: svc, status: status)
             }
             .padding(.horizontal, 9)
             .padding(.vertical, 6)
@@ -195,6 +185,25 @@ struct ServicesPageView: View {
         }
         .buttonStyle(PressFeedback())
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func serviceRowStatusIndicator(svc: ServiceDefinition, status: ServiceStatusStyle) -> some View {
+        HStack(spacing: 5) {
+            if viewModel.lifecycleTransition(forServiceID: svc.id) != nil {
+                ProgressView()
+                    .controlSize(.mini)
+                    .scaleEffect(0.75)
+                    .frame(width: 11, height: 11)
+            } else {
+                Circle()
+                    .fill(status.tint)
+                    .frame(width: 7, height: 7)
+            }
+            StatusPill(
+                text: svc.mode == .launchd ? "Launchd" : "Loft",
+                tint: svc.mode == .launchd ? LoftPalette.sapphire : LoftPalette.accent
+            )
+        }
     }
 
     @ViewBuilder

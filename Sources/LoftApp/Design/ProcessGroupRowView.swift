@@ -92,8 +92,13 @@ struct ProcessGroupRowView: View {
         }
     }
 
+    private var activeTransition: ServiceLifecycleAction? {
+        group.serviceDefinition.flatMap { viewModel.lifecycleTransition(forServiceID: $0.id) }
+    }
+
     private var quickActions: some View {
         let isStopping = viewModel.stoppingTargets.contains(group.projectKey)
+        let isBusy = isStopping || activeTransition != nil
         return HStack(spacing: 3) {
             if group.serviceDefinition == nil && group.section == .dev && !group.trees.isEmpty {
                 let multiTree = group.trees.count > 1
@@ -117,7 +122,15 @@ struct ProcessGroupRowView: View {
                 .help(multiTree ? "Choose Process Tree & Register Service…" : "1-Click Register as Managed Service")
                 .accessibilityLabel("Quick Register \(group.title)")
             }
-            if let spec = primaryQuickAction(isStopping: isStopping) {
+            if isBusy {
+                ProgressView()
+                    .controlSize(.mini)
+                    .scaleEffect(0.75)
+                    .frame(width: 22, height: 22)
+                    .background(LoftPalette.accent.opacity(0.12), in: Circle())
+                    .overlay { Circle().strokeBorder(LoftPalette.accent.opacity(0.28), lineWidth: 0.6) }
+                    .help(activeTransition?.progressLabel ?? "Stopping…")
+            } else if let spec = primaryQuickAction(isStopping: isStopping) {
                 Button(action: spec.action) {
                     Image(systemName: spec.symbol)
                         .font(.system(size: 9.5, weight: .semibold))
@@ -128,11 +141,10 @@ struct ProcessGroupRowView: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(PressFeedback())
-                .disabled(isStopping)
                 .help(spec.help)
                 .accessibilityLabel("\(spec.help) \(group.title)")
             }
-            rowOverflowMenu(isStopping: isStopping)
+            rowOverflowMenu(isStopping: isBusy)
         }
     }
 
@@ -260,12 +272,19 @@ private extension ProcessGroupRowView {
             let isLaunchd = svc.mode == .launchd
             let base = isLaunchd ? "Launchd" : "Loft"
             let baseTint = isLaunchd ? LoftPalette.sapphire : LoftPalette.accent
-            let status = ServiceStatusStyle.resolve(state: group.serviceState, hasSnapshot: viewModel.snapshot != nil)
-            let suffix = status.needsAttention ? " · \(status.label)"
-                : (group.serviceState == .stopped ? " · Off" : "")
-            let tint = status.needsAttention ? status.tint
-                : (group.serviceState == .stopped ? LoftPalette.muted : baseTint)
-            StatusPill(text: "\(base)\(suffix)", tint: tint)
+            if let transition = activeTransition {
+                StatusPill(text: "\(base) · \(transition.progressLabel)", tint: LoftPalette.accent)
+            } else {
+                let status = ServiceStatusStyle.resolve(
+                    state: group.serviceState,
+                    hasSnapshot: viewModel.snapshot != nil
+                )
+                let suffix = status.needsAttention ? " · \(status.label)"
+                    : (group.serviceState == .stopped ? " · Off" : "")
+                let tint = status.needsAttention ? status.tint
+                    : (group.serviceState == .stopped ? LoftPalette.muted : baseTint)
+                StatusPill(text: "\(base)\(suffix)", tint: tint)
+            }
         }
     }
 

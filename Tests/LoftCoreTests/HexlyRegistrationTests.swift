@@ -233,7 +233,7 @@ final class HexlyRegistrationTests: XCTestCase {
         let reg2 = await fx.vm.quickRegisterGroup(group)
         guard case let .success(svc2) = reg2 else { return XCTFail("Expected second register success") }
         XCTAssertEqual(svc2.id, "raven-2")
-        XCTAssertEqual(svc2.name, "Raven Proxy")
+        XCTAssertEqual(svc2.name, "raven")
         XCTAssertTrue(svc2.logoPath?.contains("raven-2-") == true)
         XCTAssertFalse(fx.iconURL.isEmpty)
     }

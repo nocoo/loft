@@ -1,6 +1,20 @@
 import Foundation
 import Observation
 
+public enum ServiceLifecycleAction: String, Sendable, Equatable {
+    case starting
+    case restarting
+    case stopping
+
+    public var progressLabel: String {
+        switch self {
+        case .starting: "Starting…"
+        case .restarting: "Restarting…"
+        case .stopping: "Stopping…"
+        }
+    }
+}
+
 @Observable
 @MainActor
 public final class LoftViewModel {
@@ -14,6 +28,7 @@ public final class LoftViewModel {
     public var selectedPopoverFilter: PopoverFilter = .all
     public var expandedGroupKeys: Set<String> = []
     public private(set) var stoppingTargets: Set<String> = []
+    public private(set) var transitioningServices: [String: ServiceLifecycleAction] = [:]
     public private(set) var registeringGroups: Set<String> = []
     public private(set) var pendingForceTokens: [String: ForceCloseToken] = [:]
     public private(set) var memoryHistoryBytes: [UInt64] = []
@@ -276,6 +291,18 @@ public final class LoftViewModel {
 
     func setRegistering(_ key: String, active: Bool) {
         if active { registeringGroups.insert(key) } else { registeringGroups.remove(key) }
+    }
+
+    func setTransitioning(_ serviceID: String, action: ServiceLifecycleAction?) {
+        if let action {
+            transitioningServices[serviceID] = action
+        } else {
+            transitioningServices.removeValue(forKey: serviceID)
+        }
+    }
+
+    public func lifecycleTransition(forServiceID id: String) -> ServiceLifecycleAction? {
+        transitioningServices[id]
     }
 
     func setStopping(_ key: String, active: Bool) {
