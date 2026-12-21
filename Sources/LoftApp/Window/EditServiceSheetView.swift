@@ -48,19 +48,13 @@ struct EditServiceSheetView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             headerSection
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    formCard
-                    if let err = localError {
-                        Label(err, systemImage: "exclamationmark.triangle.fill")
-                            .font(LoftPalette.caption)
-                            .foregroundStyle(LoftPalette.danger)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
+            formCard
+            if let err = localError {
+                Label(err, systemImage: "exclamationmark.triangle.fill")
+                    .font(LoftPalette.caption)
+                    .foregroundStyle(LoftPalette.danger)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .frame(maxHeight: 520)
-            .scrollBounceBehavior(.basedOnSize)
             footerBar
         }
         .padding(22)
@@ -100,9 +94,11 @@ struct EditServiceSheetView: View {
                 formField("Expected Ports", placeholder: "3000, 3001", text: $portsText)
                 formField("URL (optional)", placeholder: "https://app.dev.hexly.ai", text: $urlText)
             }
-            Toggle("Auto-start when Loft launches", isOn: $autoStartWithLoft)
-                .toggleStyle(LoftToggleStyle())
-                .font(LoftPalette.label)
+            if service.mode == .loft {
+                Toggle("Auto-start when Loft launches", isOn: $autoStartWithLoft)
+                    .toggleStyle(LoftToggleStyle())
+                    .font(LoftPalette.label)
+            }
             Divider()
             iconSection
         }

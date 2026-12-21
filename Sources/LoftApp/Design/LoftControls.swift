@@ -75,6 +75,7 @@ struct LoftButtonStyle: ButtonStyle {
 }
 
 struct LoftToggleStyle: ToggleStyle {
+    var showsLabel = true
     @Environment(\.isEnabled) private var enabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovered = false
@@ -84,7 +85,7 @@ struct LoftToggleStyle: ToggleStyle {
             configuration.isOn.toggle()
         } label: {
             let trackColor = configuration.isOn ? LoftPalette.action : LoftPalette.switchOff
-            ZStack(alignment: configuration.isOn ? .trailing : .leading) {
+            let pill = ZStack(alignment: configuration.isOn ? .trailing : .leading) {
                 Capsule(style: .continuous)
                     .fill(trackColor.opacity(enabled ? (hovered ? 0.92 : 1) : 0.45))
                     .frame(width: 46, height: 26)
@@ -94,8 +95,19 @@ struct LoftToggleStyle: ToggleStyle {
                     .shadow(color: .black.opacity(0.18), radius: 2.2, y: 1)
                     .padding(3)
             }
-            .contentShape(Capsule())
             .animation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0.16), value: configuration.isOn)
+
+            if showsLabel {
+                HStack(spacing: 10) {
+                    pill
+                    configuration.label
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .contentShape(Rectangle())
+            } else {
+                pill
+                    .contentShape(Capsule())
+            }
         }
         .buttonStyle(.plain)
         .accessibilityRepresentation {

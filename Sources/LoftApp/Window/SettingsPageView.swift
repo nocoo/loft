@@ -91,7 +91,7 @@ struct SettingsPageView: View {
                     get: { viewModel.showSystemProcesses },
                     set: { val in viewModel.setShowSystemProcesses(val) }
                 ))
-                .toggleStyle(LoftToggleStyle())
+                .toggleStyle(LoftToggleStyle(showsLabel: false))
                 .labelsHidden()
             }
             Divider()
@@ -104,7 +104,7 @@ struct SettingsPageView: View {
                     get: { viewModel.config.ui.autoFetchHexlyIcons },
                     set: { val in mutateConfig { $0.ui.autoFetchHexlyIcons = val } }
                 ))
-                .toggleStyle(LoftToggleStyle())
+                .toggleStyle(LoftToggleStyle(showsLabel: false))
                 .labelsHidden()
             }
             Divider()
@@ -147,7 +147,7 @@ struct SettingsPageView: View {
                     get: { loginStatus == .enabled },
                     set: { enabled in toggleLaunchAtLogin(enabled) }
                 ))
-                .toggleStyle(LoftToggleStyle())
+                .toggleStyle(LoftToggleStyle(showsLabel: false))
                 .labelsHidden()
             }
             Divider()
@@ -290,7 +290,7 @@ struct SettingsPageView: View {
                     get: { viewModel.config.alerts.desktopNotifications },
                     set: { val in mutateConfig { $0.alerts.desktopNotifications = val } }
                 ))
-                .toggleStyle(LoftToggleStyle())
+                .toggleStyle(LoftToggleStyle(showsLabel: false))
                 .labelsHidden()
             }
         }
@@ -309,7 +309,7 @@ private extension SettingsPageView {
                     get: { viewModel.config.caddy.enabled },
                     set: { val in mutateConfig { $0.caddy.enabled = val } }
                 ))
-                .toggleStyle(LoftToggleStyle())
+                .toggleStyle(LoftToggleStyle(showsLabel: false))
                 .labelsHidden()
             }
             Divider()
