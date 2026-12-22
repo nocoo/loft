@@ -87,18 +87,29 @@ struct ProcessGroupDetailSheetView: View {
     }
 
     private var headerSection: some View {
-        HStack(alignment: .top, spacing: 12) {
-            GroupIconView(descriptor: group.logo, size: 42)
+        let meta = viewModel.hexlyMetadata(for: group)
+        return HStack(alignment: .top, spacing: 12) {
+            GroupIconView(descriptor: viewModel.resolvedLogo(for: group), size: 42)
             VStack(alignment: .leading, spacing: 5) {
                 LoftFlowLayout(horizontalSpacing: 6, verticalSpacing: 4) {
-                    Text(group.title)
+                    let prefix = meta?.identity.emoji.map { "\($0) " } ?? ""
+                    Text("\(prefix)\(group.title)")
                         .font(.system(size: 17.5, weight: .bold))
                         .fixedSize(horizontal: false, vertical: true)
                     sectionPill
                     statusPill
+                    if let category = meta?.identity.category, !category.isEmpty {
+                        StatusPill(text: category, tint: LoftPalette.sapphire)
+                    }
                     if let origin = group.trees.first?.origin, origin.kind != .unknown {
                         StatusPill(text: origin.label, tint: LoftPalette.detail)
                     }
+                }
+                if let desc = meta?.identity.preferredDescription {
+                    Text(desc)
+                        .font(LoftPalette.caption)
+                        .foregroundStyle(.primary.opacity(0.85))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 if let svc = group.serviceDefinition {
                     Text("id:\(svc.id) · \(svc.mode == .launchd ? "LaunchAgent (Mode B)" : "Loft Managed (Mode A)")")
@@ -357,6 +368,13 @@ private extension ProcessGroupDetailSheetView {
                         .font(LoftPalette.caption)
                         .foregroundStyle(LoftPalette.detail)
                 }
+            }
+            if let meta = viewModel.hexlyMetadata(for: group) {
+                copyableTextRow(
+                    label: "hexly.ai",
+                    value: "\(meta.identity.owner)/\(meta.identity.repo)",
+                    copyKey: "hexly"
+                )
             }
         }
         .padding(14)

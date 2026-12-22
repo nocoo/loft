@@ -51,6 +51,9 @@ public final class LoftViewModel {
     public internal(set) var lastDiscoveryReport: WorkspaceDiscoveryReport?
     public internal(set) var isDiscoveringWorkspace: Bool = false
     public var discoveryPromptDismissed: Bool = false
+    public internal(set) var hexlyMetadataByKey: [String: HexlyProjectMetadata] = [:]
+    var hexlyLookupNegativeCache: [String: Date] = [:]
+    private var hexlyEnrichmentTask: Task<Void, Never>?
     public private(set) var alertCooldowns: [String: Date] = [:]
     public var onAlertTriggered: (@MainActor (AlertItem) -> Void)?
 
@@ -64,6 +67,7 @@ public final class LoftViewModel {
         self.sortAscending = Self.defaultAscending(for: loadedCfg.ui.defaultSort)
         self.showSystemProcesses = loadedCfg.scan.includeSystemPorts
         self.services = (try? context.serviceStore.load().services) ?? []
+        self.hexlyMetadataByKey = Self.loadHexlyMetadataCache(iconsDir: context.paths.iconsDir)
     }
 
     public var activePollingIntervalSec: Int {
@@ -175,7 +179,19 @@ public final class LoftViewModel {
         for alert in newSnapshot.alerts where alert.status == .active && shouldNotify(alert: alert, now: now) {
             onAlertTriggered?(alert)
         }
+        if !context.paths.isCustomProfile {
+            scheduleHexlyMetadataEnrichment(for: newSnapshot.groups)
+        }
         return true
+    }
+
+    private func scheduleHexlyMetadataEnrichment(for groups: [ServiceGroup]) {
+        guard hexlyEnrichmentTask == nil else { return }
+        hexlyEnrichmentTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.hexlyEnrichmentTask = nil }
+            await self.enrichHexlyMetadata(for: groups)
+        }
     }
 
     private func pruneExpiredCleanPreview() {

@@ -170,4 +170,29 @@ final class ProcessTreeBoundaryRegressionTests: XCTestCase {
         XCTAssertEqual(mico?.trees.first?.origin.kind, .terminal)
         XCTAssertEqual(mico?.trees.first?.origin.label, "herdr")
     }
+
+    func testBuiltInLauncherHostsIsolatedEvenWhenConfigListIsStale() {
+        var staleConfig = LoftConfig.default
+        staleConfig.ownership.launchers = ["zsh"]
+        let hc = makeProc(pid: 52595, ppid: 1, comm: "herdr-core", exe: "/Users/nocoo/.local/bin/hc", cwd: "/tmp/bot")
+        let node = makeProc(
+            pid: 55286,
+            ppid: 52595,
+            comm: "node",
+            exe: "/opt/bin/node",
+            args: ["node", "next-server"],
+            cwd: "/Users/nocoo/workspace/personal/signoff.now",
+            ports: [7042]
+        )
+        let groups = ProcessTreeBuilder(config: staleConfig, currentUID: 501, selfPID: 99999).build(
+            processes: [hc, node],
+            launchdSnapshot: LaunchdSnapshot(availability: .available, jobsByPID: [:], jobsByLabel: [:]),
+            services: [],
+            pidStates: [:],
+            caddyRoutes: []
+        )
+        let target = groups.first { $0.trees.contains { $0.root.pid == 55286 } }
+        XCTAssertNotNil(target)
+        XCTAssertFalse(groups.contains { $0.trees.contains { $0.root.pid == 52595 } })
+    }
 }

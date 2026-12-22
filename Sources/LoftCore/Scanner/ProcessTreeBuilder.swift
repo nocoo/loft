@@ -99,6 +99,8 @@ struct BuildContext {
         let managedMap = Self.resolveManagedRoots(pidStates: pidStates, pidMap: pidMap, services: services)
         self.managedServiceByRootPID = managedMap
         let registeredLaunchdLabels = Set(services.filter { $0.mode == .launchd }.map(\.launchd.label))
+        let effectiveLaunchers = Set(config.ownership.launchers.map { $0.lowercased() })
+            .union(OwnershipConfig.default.launchers.map { $0.lowercased() })
         self.roles = Self.resolveAllRoles(
             pidMap: pidMap,
             launchdSnapshot: launchdSnapshot,
@@ -106,7 +108,7 @@ struct BuildContext {
                 selfPID: selfPID,
                 managedRootPIDs: Set(managedMap.keys),
                 registeredLaunchdLabels: registeredLaunchdLabels,
-                launcherNames: Set(config.ownership.launchers.map { $0.lowercased() })
+                launcherNames: effectiveLaunchers
             )
         )
     }

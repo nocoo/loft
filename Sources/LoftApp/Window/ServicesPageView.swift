@@ -197,52 +197,70 @@ private extension ServicesPageView {
         let selected = selectedServiceID == svc.id
         let matched = matchedGroup(for: svc.id)
         let state = matched?.serviceState
-        let status = ServiceStatusStyle.resolve(state: state, hasSnapshot: viewModel.snapshot != nil)
         let isRunning = state == .runningManaged || state == .runningExternal
-        let isWarning = state == .portConflict || state == .ambiguous
-        let active = isRunning || isWarning
+        let active = isRunning || state == .portConflict || state == .ambiguous
         let rowTint: Color = isRunning
             ? (state == .runningManaged ? LoftPalette.success : LoftPalette.caution)
-            : (isWarning ? LoftPalette.danger : LoftPalette.accent)
-        let fillOpacity: Double = selected ? (isRunning ? 0.17 : 0.14) : (isRunning ? 0.08 : (isWarning ? 0.09 : 0.0))
+            : (active ? LoftPalette.danger : LoftPalette.accent)
+        let fillOpacity: Double = selected ? (isRunning ? 0.17 : 0.14) : (isRunning ? 0.08 : (active ? 0.09 : 0.0))
         let strokeOpacity: Double = selected ? 0.48 : (active ? 0.24 : 0.0)
-        let titleColor: Color = active || selected ? .primary : .primary.opacity(0.62)
 
         return Button {
             selectedServiceID = svc.id
         } label: {
-            HStack(alignment: .center, spacing: 9) {
-                RoundedRectangle(cornerRadius: 2, style: .continuous)
-                    .fill(active ? rowTint : Color.clear)
-                    .frame(width: 3, height: 34)
-                GroupIconView(descriptor: resolvedIcon(for: svc, matched: matched), size: 28)
-                    .saturation(active ? 1.0 : 0.25)
-                    .opacity(active ? 1.0 : 0.58)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(svc.name)
-                        .font(.system(size: 13, weight: selected || isRunning ? .semibold : .medium))
-                        .foregroundStyle(titleColor)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .multilineTextAlignment(.leading)
-                    serviceRowBadges(svc: svc, matched: matched, isRunning: isRunning)
+            serviceListRowContent(svc: svc, matched: matched, rowTint: rowTint, active: active, isRunning: isRunning)
+                .padding(.leading, 5)
+                .padding(.trailing, 9)
+                .padding(.vertical, 7)
+                .background(rowTint.opacity(fillOpacity), in: .rect(cornerRadius: 11, style: .continuous))
+                .overlay {
+                    if strokeOpacity > 0 {
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .strokeBorder(rowTint.opacity(strokeOpacity), lineWidth: selected ? 1.0 : 0.7)
+                    }
                 }
-                Spacer(minLength: 4)
-                serviceRowStatusIndicator(svc: svc, status: status, isRunning: isRunning)
-            }
-            .padding(.leading, 5)
-            .padding(.trailing, 9)
-            .padding(.vertical, 7)
-            .background(rowTint.opacity(fillOpacity), in: .rect(cornerRadius: 11, style: .continuous))
-            .overlay {
-                if strokeOpacity > 0 {
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .strokeBorder(rowTint.opacity(strokeOpacity), lineWidth: selected ? 1.0 : 0.7)
-                }
-            }
-            .contentShape(Rectangle())
+                .contentShape(Rectangle())
         }
         .buttonStyle(PressFeedback())
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func serviceListRowContent(
+        svc: ServiceDefinition,
+        matched: ServiceGroup?,
+        rowTint: Color,
+        active: Bool,
+        isRunning: Bool
+    ) -> some View {
+        let selected = selectedServiceID == svc.id
+        let status = ServiceStatusStyle.resolve(state: matched?.serviceState, hasSnapshot: viewModel.snapshot != nil)
+        let meta = viewModel.hexlyMetadata(for: svc)
+        let prefix = meta?.identity.emoji.map { "\($0) " } ?? ""
+        return HStack(alignment: .center, spacing: 9) {
+            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                .fill(active ? rowTint : Color.clear)
+                .frame(width: 3, height: 34)
+            GroupIconView(descriptor: resolvedIcon(for: svc, matched: matched), size: 28)
+                .saturation(active ? 1.0 : 0.25)
+                .opacity(active ? 1.0 : 0.58)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("\(prefix)\(svc.name)")
+                    .font(.system(size: 13, weight: selected || isRunning ? .semibold : .medium))
+                    .foregroundStyle(active || selected ? Color.primary : Color.primary.opacity(0.62))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .multilineTextAlignment(.leading)
+                if let desc = meta?.identity.preferredDescription {
+                    Text(desc)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(isRunning ? LoftPalette.detail : LoftPalette.muted)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                serviceRowBadges(svc: svc, matched: matched, isRunning: isRunning)
+            }
+            Spacer(minLength: 4)
+            serviceRowStatusIndicator(svc: svc, status: status, isRunning: isRunning)
+        }
     }
 
     private func serviceRowStatusIndicator(
@@ -338,10 +356,10 @@ private extension ServicesPageView {
 
     private func resolvedIcon(for svc: ServiceDefinition, matched: ServiceGroup?) -> LogoDescriptor {
         if let matched {
-            return matched.logo
+            return viewModel.resolvedLogo(for: matched)
         }
         return LogoEnricher.resolve(
-            customLogoPath: svc.logoPath,
+            customLogoPath: svc.logoPath ?? viewModel.hexlyMetadata(for: svc)?.localIconPath,
             projectRoot: svc.cwd,
             appBundlePath: nil,
             commandLine: svc.command.joined(separator: " ")

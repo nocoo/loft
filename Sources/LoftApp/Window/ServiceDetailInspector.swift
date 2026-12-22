@@ -15,10 +15,10 @@ struct ServiceDetailInspector: View {
 
     private var iconDescriptor: LogoDescriptor {
         if let matchedGroup {
-            return matchedGroup.logo
+            return viewModel.resolvedLogo(for: matchedGroup)
         }
         return LogoEnricher.resolve(
-            customLogoPath: service.logoPath,
+            customLogoPath: service.logoPath ?? viewModel.hexlyMetadata(for: service)?.localIconPath,
             projectRoot: service.cwd,
             appBundlePath: nil,
             commandLine: service.command.joined(separator: " ")
@@ -71,11 +71,13 @@ struct ServiceDetailInspector: View {
     }
 
     private func detailHeader(status: ServiceStatusStyle) -> some View {
-        HStack(alignment: .top, spacing: 12) {
+        let meta = viewModel.hexlyMetadata(for: service)
+        let prefix = meta?.identity.emoji.map { "\($0) " } ?? ""
+        return HStack(alignment: .top, spacing: 12) {
             GroupIconView(descriptor: iconDescriptor, size: 40)
             VStack(alignment: .leading, spacing: 5) {
                 LoftFlowLayout(horizontalSpacing: 7, verticalSpacing: 4) {
-                    Text(service.name)
+                    Text("\(prefix)\(service.name)")
                         .font(.system(size: 18, weight: .bold))
                         .fixedSize(horizontal: false, vertical: true)
                     StatusPill(
@@ -96,6 +98,15 @@ struct ServiceDetailInspector: View {
                     } else {
                         StatusPill(text: status.label, tint: status.tint)
                     }
+                    if let category = meta?.identity.category, !category.isEmpty {
+                        StatusPill(text: category, tint: LoftPalette.detail)
+                    }
+                }
+                if let desc = meta?.identity.preferredDescription {
+                    Text(desc)
+                        .font(LoftPalette.caption)
+                        .foregroundStyle(.primary.opacity(0.85))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Text("id:\(service.id)")
                     .font(LoftPalette.mono)

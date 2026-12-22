@@ -51,16 +51,26 @@ struct ProcessGroupRowView: View {
     }
 
     private var primaryRow: some View {
-        HStack(alignment: .center, spacing: 7) {
+        let meta = viewModel.hexlyMetadata(for: group)
+        return HStack(alignment: .center, spacing: 7) {
             HStack(alignment: .center, spacing: 7) {
-                GroupIconView(descriptor: group.logo, size: 24)
+                GroupIconView(descriptor: viewModel.resolvedLogo(for: group), size: 24)
                 VStack(alignment: .leading, spacing: 2) {
                     LoftFlowLayout(horizontalSpacing: 5, verticalSpacing: 2) {
-                        Text(group.title)
+                        let titlePrefix = meta?.identity.emoji.map { "\($0) " } ?? ""
+                        Text("\(titlePrefix)\(group.title)")
                             .font(.system(size: 12.5, weight: .semibold))
                             .fixedSize(horizontal: false, vertical: true)
                         serviceModeBadge
                         originBadge
+                    }
+                    if let desc = meta?.identity.preferredDescription {
+                        Text(desc)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(LoftPalette.detail)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .help(desc)
                     }
                     subtitleStrip
                 }

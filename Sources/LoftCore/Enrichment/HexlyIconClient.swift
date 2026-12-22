@@ -112,7 +112,7 @@ public enum GitRemoteParser {
     }
 }
 
-public struct HexlyProjectIdentity: Sendable, Equatable {
+public struct HexlyProjectIdentity: Sendable, Codable, Equatable {
     public let id: String
     public let owner: String
     public let repo: String
@@ -120,6 +120,20 @@ public struct HexlyProjectIdentity: Sendable, Equatable {
     public let website: String?
     public let smallIconURL: String
     public let largeIconURL: String
+    public let descriptionZh: String?
+    public let descriptionEn: String?
+    public let emoji: String?
+    public let category: String?
+
+    public var preferredDescription: String? {
+        if let zh = descriptionZh?.trimmingCharacters(in: .whitespacesAndNewlines), !zh.isEmpty {
+            return zh
+        }
+        if let en = descriptionEn?.trimmingCharacters(in: .whitespacesAndNewlines), !en.isEmpty {
+            return en
+        }
+        return nil
+    }
 
     public init(
         id: String,
@@ -128,7 +142,11 @@ public struct HexlyProjectIdentity: Sendable, Equatable {
         title: String,
         website: String? = nil,
         smallIconURL: String,
-        largeIconURL: String
+        largeIconURL: String,
+        descriptionZh: String? = nil,
+        descriptionEn: String? = nil,
+        emoji: String? = nil,
+        category: String? = nil
     ) {
         self.id = id
         self.owner = owner
@@ -137,6 +155,10 @@ public struct HexlyProjectIdentity: Sendable, Equatable {
         self.website = website
         self.smallIconURL = smallIconURL
         self.largeIconURL = largeIconURL
+        self.descriptionZh = descriptionZh
+        self.descriptionEn = descriptionEn
+        self.emoji = emoji
+        self.category = category
     }
 }
 
@@ -299,7 +321,11 @@ public struct HexlyIconClient: HexlyIconFetching {
                 title: payload.title,
                 website: payload.website,
                 smallIconURL: payload.icons.small,
-                largeIconURL: payload.icons.large
+                largeIconURL: payload.icons.large,
+                descriptionZh: payload.description?.zh,
+                descriptionEn: payload.description?.en,
+                emoji: payload.emoji,
+                category: payload.category
             )
             return .success(identity)
         } catch let err as LoftError {
@@ -427,10 +453,18 @@ private struct HexlyProjectAPIResponse: Decodable {
         let large: String
     }
 
+    struct Description: Decodable {
+        let en: String?
+        let zh: String?
+    }
+
     let id: String
     let owner: String
     let repo: String
     let title: String
     let website: String?
+    let description: Description?
+    let emoji: String?
+    let category: String?
     let icons: Icons
 }
