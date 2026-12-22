@@ -97,7 +97,6 @@ struct ServiceLogConsoleView: View {
     let service: ServiceDefinition
     @State private var logFilter = ""
     @State private var loader = ServiceLogLoader()
-    @State private var copied = false
     @State private var jumpToBottomTrigger = 0
     @FocusState private var filterFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -122,7 +121,6 @@ struct ServiceLogConsoleView: View {
         }
         .onChange(of: service.id) { _, _ in
             logFilter = ""
-            copied = false
             loader.reload(serviceID: service.id, isLaunchd: service.mode == .launchd, clearExisting: true)
         }
         .onChange(of: service.mode) { _, _ in
@@ -131,9 +129,7 @@ struct ServiceLogConsoleView: View {
     }
 
     private var toolbar: some View {
-        let copyTitle = copied
-            ? "Copied"
-            : (logFilter.trimmingCharacters(in: .whitespaces).isEmpty ? "Copy All" : "Copy Filtered")
+        let copyHelp = logFilter.trimmingCharacters(in: .whitespaces).isEmpty ? "Copy All Logs" : "Copy Filtered Logs"
         return HStack(spacing: 8) {
             Text("Log Tail")
                 .font(LoftPalette.heading)
@@ -146,10 +142,14 @@ struct ServiceLogConsoleView: View {
                 isFocused: $filterFocused
             )
             .frame(maxWidth: 210)
-            Button(copyTitle) { copyLogs() }
-                .buttonStyle(LoftButtonStyle(role: .secondary, compact: true, horizontalPadding: 11))
-                .disabled(filteredLogs.isEmpty)
-            ToolbarAction(title: "Jump to Bottom", symbol: "arrow.down.to.line") {
+            ToolbarAction(
+                title: copyHelp,
+                symbol: "doc.on.doc",
+                feedback: { ToolbarFeedback(symbol: "checkmark", color: LoftPalette.success) },
+                action: { copyLogs() }
+            )
+            .disabled(filteredLogs.isEmpty)
+            ToolbarAction(title: "Scroll to Bottom", symbol: "chevron.down.2") {
                 jumpToBottomTrigger += 1
             }
             .disabled(filteredLogs.isEmpty)
@@ -189,9 +189,8 @@ struct ServiceLogConsoleView: View {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 2.5) {
                             ForEach(Array(filteredLogs.enumerated()), id: \.offset) { _, line in
-                                Text(line)
+                                Text(ANSILogParser.render(line, defaultColor: lineColor(line)))
                                     .font(.system(size: 11.5, design: .monospaced))
-                                    .foregroundStyle(lineColor(line))
                                     .textSelection(.enabled)
                             }
                             Color.clear
@@ -227,11 +226,11 @@ struct ServiceLogConsoleView: View {
     private var filteredLogs: [String] {
         let query = logFilter.trimmingCharacters(in: .whitespaces).lowercased()
         if query.isEmpty { return loader.logLines }
-        return loader.logLines.filter { $0.lowercased().contains(query) }
+        return loader.logLines.filter { ANSILogParser.stripANSI($0).lowercased().contains(query) }
     }
 
     private func lineColor(_ line: String) -> Color {
-        let lower = line.lowercased()
+        let lower = ANSILogParser.stripANSI(line).lowercased()
         if lower.contains("error") || lower.contains("fatal") || lower.contains("panic") {
             return Color(red: 0.99, green: 0.56, blue: 0.62)
         }
@@ -253,7 +252,7 @@ struct ServiceLogConsoleView: View {
 
     private func copyLogs() {
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(filteredLogs.joined(separator: "\n"), forType: .string)
-        copied = true
+        let plain = filteredLogs.map { ANSILogParser.stripANSI($0) }.joined(separator: "\n")
+        NSPasteboard.general.setString(plain, forType: .string)
     }
 }
