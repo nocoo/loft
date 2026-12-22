@@ -166,6 +166,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             router.selectedServiceID = svc.id
             router.editingServiceID = svc.id
             openMainWindow(tab: .services)
+        case let .inspectGroup(group):
+            router.inspectedGroup = group
+            openMainWindow(tab: .ports)
         case let .saveGroup(group):
             openSaveServiceWindow(for: group)
         case .quit:

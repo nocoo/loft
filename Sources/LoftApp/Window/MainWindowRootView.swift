@@ -41,6 +41,7 @@ final class WorkspaceRouter {
     var selectedTab: WorkspaceTab = .ports
     var selectedServiceID: String?
     var editingServiceID: String?
+    var inspectedGroup: ServiceGroup?
     var showAddServiceSheet = false
     var showDiscoverSheet = false
 }
@@ -103,6 +104,7 @@ struct MainWindowRootView: View {
         case .ports:
             PortsPageView(
                 viewModel: viewModel,
+                inspectedGroup: $router.inspectedGroup,
                 onOpenServiceLogs: { svc in
                     router.selectedServiceID = svc.id
                     router.selectedTab = .services

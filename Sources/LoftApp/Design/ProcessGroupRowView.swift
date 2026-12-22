@@ -8,6 +8,7 @@ struct ProcessGroupRowView: View {
     var showExtendedColumns = false
     let onOpenLogs: (ServiceDefinition) -> Void
     var onEditService: ((ServiceDefinition) -> Void)?
+    var onInspectGroup: ((ServiceGroup) -> Void)?
     let onSaveGroup: (ServiceGroup) -> Void
 
     @State private var hovered = false
@@ -51,44 +52,56 @@ struct ProcessGroupRowView: View {
 
     private var primaryRow: some View {
         HStack(alignment: .center, spacing: 7) {
-            GroupIconView(descriptor: group.logo, size: 24)
-            VStack(alignment: .leading, spacing: 2) {
-                LoftFlowLayout(horizontalSpacing: 5, verticalSpacing: 2) {
-                    Text(group.title)
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .fixedSize(horizontal: false, vertical: true)
-                    serviceModeBadge
-                    originBadge
+            HStack(alignment: .center, spacing: 7) {
+                GroupIconView(descriptor: group.logo, size: 24)
+                VStack(alignment: .leading, spacing: 2) {
+                    LoftFlowLayout(horizontalSpacing: 5, verticalSpacing: 2) {
+                        Text(group.title)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .fixedSize(horizontal: false, vertical: true)
+                        serviceModeBadge
+                        originBadge
+                    }
+                    subtitleStrip
                 }
-                subtitleStrip
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                onInspectGroup?(group)
+            }
 
             quickActions
 
-            if showExtendedColumns {
-                portsColumn
-                    .frame(width: LoftPalette.portColWidth, alignment: .trailing)
-            }
-            Text(CLIJSON.formatBytes(group.totalFootprintBytes))
-                .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                .foregroundStyle(memoryColor)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .frame(width: LoftPalette.memColWidth, alignment: .trailing)
-            Text(cpuFormatted)
-                .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                .foregroundStyle(cpuColor)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .frame(width: LoftPalette.cpuColWidth, alignment: .trailing)
-            if showExtendedColumns {
-                Text(viewModel.formattedUptime(for: group))
-                    .font(.system(size: 11, weight: .medium).monospacedDigit())
-                    .foregroundStyle(LoftPalette.detail)
+            HStack(alignment: .center, spacing: 7) {
+                if showExtendedColumns {
+                    portsColumn
+                        .frame(width: LoftPalette.portColWidth, alignment: .trailing)
+                }
+                Text(CLIJSON.formatBytes(group.totalFootprintBytes))
+                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                    .foregroundStyle(memoryColor)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
-                    .frame(width: LoftPalette.uptimeColWidth, alignment: .trailing)
+                    .frame(width: LoftPalette.memColWidth, alignment: .trailing)
+                Text(cpuFormatted)
+                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                    .foregroundStyle(cpuColor)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .frame(width: LoftPalette.cpuColWidth, alignment: .trailing)
+                if showExtendedColumns {
+                    Text(viewModel.formattedUptime(for: group))
+                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+                        .foregroundStyle(LoftPalette.detail)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .frame(width: LoftPalette.uptimeColWidth, alignment: .trailing)
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                onInspectGroup?(group)
             }
         }
     }

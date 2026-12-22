@@ -3,6 +3,7 @@ import SwiftUI
 
 struct PortsPageView: View {
     @Bindable var viewModel: LoftViewModel
+    @Binding var inspectedGroup: ServiceGroup?
     let onOpenServiceLogs: (ServiceDefinition) -> Void
     let onEditService: (ServiceDefinition) -> Void
     let onOpenCaddy: () -> Void
@@ -30,6 +31,15 @@ struct PortsPageView: View {
                 .keyboardShortcut("f", modifiers: .command)
                 .accessibilityHidden(true)
         )
+        .sheet(item: $inspectedGroup) { target in
+            ProcessGroupDetailSheetView(
+                initialGroup: target,
+                viewModel: viewModel,
+                onOpenLogs: onOpenServiceLogs,
+                onEditService: onEditService,
+                onSaveGroup: onSaveGroup
+            )
+        }
     }
 
     private func headerSection(hiddenSystem: Int) -> some View {
@@ -360,6 +370,7 @@ private extension PortsPageView {
                             showExtendedColumns: true,
                             onOpenLogs: onOpenServiceLogs,
                             onEditService: onEditService,
+                            onInspectGroup: { inspectedGroup = $0 },
                             onSaveGroup: onSaveGroup
                         )
                     }

@@ -6,6 +6,7 @@ enum MenuPanelAction {
     case openAddService
     case openServiceLogs(ServiceDefinition)
     case editService(ServiceDefinition)
+    case inspectGroup(ServiceGroup)
     case saveGroup(ServiceGroup)
     case quit
 }
@@ -302,6 +303,7 @@ struct MenuBarPanelView: View {
                             viewModel: viewModel,
                             onOpenLogs: { perform(.openServiceLogs($0)) },
                             onEditService: { perform(.editService($0)) },
+                            onInspectGroup: { perform(.inspectGroup($0)) },
                             onSaveGroup: { perform(.saveGroup($0)) }
                         )
                     }
