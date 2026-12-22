@@ -2,6 +2,17 @@
 
 All notable changes to Loft are documented in this file.
 
+## [0.2.1] - 2026-12-22
+
+### Added
+- **Clickable Process Inspector Card**: Clicking any process row in Ports & Activity or Menu Bar opens a live-updating detail sheet with real-time Memory/CPU/Uptime tiles, lifecycle controls (Start/Restart/Stop/Edit/Logs/1-Click Register), copyable network & command metadata, and full process tree breakdown.
+- **ANSI Log Tail Rendering & Console Controls**: Full ANSI SGR color/style rendering (bold, dim, 16/256/truecolor, stripping non-SGR escapes), in-place log file truncation (`Clear`), `Scroll to Bottom` (`chevron.down.2`), and icon-based `Copy` button.
+- **High-Contrast Running Service Indicators**: Managed Services rows now clearly distinguish running vs stopped services with a leading status accent bar, tinted surface, live glowing `Running` pill, and dimmed inactive rows.
+
+### Fixed
+- **Terminal & Multiplexer Launcher Isolation**: Launchd-hosted multi-session terminal/multiplexer hosts (such as `sh.brew.herdr`, `tmux`, `zellij`, `screen`, `Orca`, `WezTerm`, `kitty`) are now isolated as launcher hosts instead of inheriting an idle child shell's project directory; outer terminal hosts are preferred over inner bare shells (`zsh`/`bash`) in origin badges.
+- **CI Coverage Stability**: Added deterministic decoder fallback and empty-telemetry unit tests so `L1: Unit` function coverage stays cleanly above 90% in CI without a local Caddy daemon.
+
 ## [0.2.0] - 2026-12-21
 
 ### Added
