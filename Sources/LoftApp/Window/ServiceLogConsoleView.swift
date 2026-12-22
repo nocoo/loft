@@ -33,6 +33,44 @@ final class ServiceLogLoader {
         }
     }
 
+    func clear(serviceID: String, isLaunchd: Bool) {
+        activeTask?.cancel()
+        requestToken += 1
+        let token = requestToken
+        logLines = []
+        logLoadError = nil
+        activeTask = Task { [weak self] in
+            let outcome = await Self.truncateOnBackground(serviceID: serviceID, isLaunchd: isLaunchd)
+            guard let self, !Task.isCancelled, self.requestToken == token else { return }
+            if case let .failure(err) = outcome {
+                self.logLoadError = err.message
+            }
+        }
+    }
+
+    private static func truncateOnBackground(
+        serviceID: String,
+        isLaunchd: Bool
+    ) async -> Result<Void, LoftError> {
+        await Task.detached(priority: .userInitiated) {
+            do {
+                let paths = try ConfigPaths.resolve()
+                let logURL = isLaunchd ? paths.launchdLogURL(for: serviceID) : paths.modeALogURL(for: serviceID)
+                guard FileManager.default.fileExists(atPath: logURL.path) else {
+                    return .success(())
+                }
+                let handle = try FileHandle(forWritingTo: logURL)
+                defer { try? handle.close() }
+                try handle.truncate(atOffset: 0)
+                return .success(())
+            } catch let err as LoftError {
+                return .failure(err)
+            } catch {
+                return .failure(LoftError(code: .runtimeError, message: error.localizedDescription))
+            }
+        }.value
+    }
+
     private static func readTailOnBackground(
         serviceID: String,
         isLaunchd: Bool
@@ -60,7 +98,9 @@ struct ServiceLogConsoleView: View {
     @State private var logFilter = ""
     @State private var loader = ServiceLogLoader()
     @State private var copied = false
+    @State private var jumpToBottomTrigger = 0
     @FocusState private var filterFocused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -109,6 +149,17 @@ struct ServiceLogConsoleView: View {
             Button(copyTitle) { copyLogs() }
                 .buttonStyle(LoftButtonStyle(role: .secondary, compact: true, horizontalPadding: 11))
                 .disabled(filteredLogs.isEmpty)
+            ToolbarAction(title: "Jump to Bottom", symbol: "arrow.down.to.line") {
+                jumpToBottomTrigger += 1
+            }
+            .disabled(filteredLogs.isEmpty)
+            ToolbarAction(
+                title: "Clear Log File",
+                symbol: "trash",
+                feedback: { ToolbarFeedback(symbol: "checkmark", color: LoftPalette.success) },
+                action: { loader.clear(serviceID: service.id, isLaunchd: service.mode == .launchd) }
+            )
+            .disabled(loader.logLines.isEmpty)
             ToolbarAction(
                 title: "Reload Logs",
                 symbol: "arrow.clockwise",
@@ -134,19 +185,35 @@ struct ServiceLogConsoleView: View {
                     .foregroundStyle(Color(white: 0.62))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 2.5) {
-                        ForEach(Array(filteredLogs.enumerated()), id: \.offset) { _, line in
-                            Text(line)
-                                .font(.system(size: 11.5, design: .monospaced))
-                                .foregroundStyle(lineColor(line))
-                                .textSelection(.enabled)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 2.5) {
+                            ForEach(Array(filteredLogs.enumerated()), id: \.offset) { _, line in
+                                Text(line)
+                                    .font(.system(size: 11.5, design: .monospaced))
+                                    .foregroundStyle(lineColor(line))
+                                    .textSelection(.enabled)
+                            }
+                            Color.clear
+                                .frame(height: 1)
+                                .id("log-bottom-anchor")
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .onChange(of: jumpToBottomTrigger) { _, _ in
+                        scrollToBottom(proxy: proxy, animated: !reduceMotion)
+                    }
+                    .onChange(of: loader.logLines.count) { _, newCount in
+                        if newCount > 0 {
+                            scrollToBottom(proxy: proxy, animated: false)
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(12)
+                    .onAppear {
+                        scrollToBottom(proxy: proxy, animated: false)
+                    }
                 }
-                .scrollBounceBehavior(.basedOnSize)
             }
         }
         .background(LoftPalette.console, in: .rect(cornerRadius: 12, style: .continuous))
@@ -172,6 +239,16 @@ struct ServiceLogConsoleView: View {
             return Color(red: 0.99, green: 0.80, blue: 0.38)
         }
         return Color(white: 0.90)
+    }
+
+    private func scrollToBottom(proxy: ScrollViewProxy, animated: Bool) {
+        if animated {
+            withAnimation(.easeOut(duration: 0.18)) {
+                proxy.scrollTo("log-bottom-anchor", anchor: .bottom)
+            }
+        } else {
+            proxy.scrollTo("log-bottom-anchor", anchor: .bottom)
+        }
     }
 
     private func copyLogs() {
