@@ -196,38 +196,47 @@ private extension ServicesPageView {
     private func serviceListRow(_ svc: ServiceDefinition) -> some View {
         let selected = selectedServiceID == svc.id
         let matched = matchedGroup(for: svc.id)
-        let status = ServiceStatusStyle.resolve(state: matched?.serviceState, hasSnapshot: viewModel.snapshot != nil)
-        let iconDesc = resolvedIcon(for: svc, matched: matched)
+        let state = matched?.serviceState
+        let status = ServiceStatusStyle.resolve(state: state, hasSnapshot: viewModel.snapshot != nil)
+        let isRunning = state == .runningManaged || state == .runningExternal
+        let isWarning = state == .portConflict || state == .ambiguous
+        let active = isRunning || isWarning
+        let rowTint: Color = isRunning
+            ? (state == .runningManaged ? LoftPalette.success : LoftPalette.caution)
+            : (isWarning ? LoftPalette.danger : LoftPalette.accent)
+        let fillOpacity: Double = selected ? (isRunning ? 0.17 : 0.14) : (isRunning ? 0.08 : (isWarning ? 0.09 : 0.0))
+        let strokeOpacity: Double = selected ? 0.48 : (active ? 0.24 : 0.0)
+        let titleColor: Color = active || selected ? .primary : .primary.opacity(0.62)
+
         return Button {
             selectedServiceID = svc.id
         } label: {
-            HStack(alignment: .top, spacing: 9) {
-                GroupIconView(descriptor: iconDesc, size: 28)
-                    .padding(.top, 1)
+            HStack(alignment: .center, spacing: 9) {
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .fill(active ? rowTint : Color.clear)
+                    .frame(width: 3, height: 34)
+                GroupIconView(descriptor: resolvedIcon(for: svc, matched: matched), size: 28)
+                    .saturation(active ? 1.0 : 0.25)
+                    .opacity(active ? 1.0 : 0.58)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(svc.name)
-                        .font(.system(size: 13, weight: selected ? .semibold : .medium))
+                        .font(.system(size: 13, weight: selected || isRunning ? .semibold : .medium))
+                        .foregroundStyle(titleColor)
                         .fixedSize(horizontal: false, vertical: true)
                         .multilineTextAlignment(.leading)
-                    Text(svc.id)
-                        .font(.system(size: 10.5, design: .monospaced))
-                        .foregroundStyle(LoftPalette.muted)
-                        .fixedSize(horizontal: false, vertical: true)
-                    serviceRowBadges(svc: svc, matched: matched)
+                    serviceRowBadges(svc: svc, matched: matched, isRunning: isRunning)
                 }
                 Spacer(minLength: 4)
-                serviceRowStatusIndicator(svc: svc, status: status)
+                serviceRowStatusIndicator(svc: svc, status: status, isRunning: isRunning)
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 6)
-            .background(
-                selected ? LoftPalette.accent.opacity(0.14) : Color.clear,
-                in: .rect(cornerRadius: 11, style: .continuous)
-            )
+            .padding(.leading, 5)
+            .padding(.trailing, 9)
+            .padding(.vertical, 7)
+            .background(rowTint.opacity(fillOpacity), in: .rect(cornerRadius: 11, style: .continuous))
             .overlay {
-                if selected {
+                if strokeOpacity > 0 {
                     RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .strokeBorder(LoftPalette.accent.opacity(0.35), lineWidth: 0.8)
+                        .strokeBorder(rowTint.opacity(strokeOpacity), lineWidth: selected ? 1.0 : 0.7)
                 }
             }
             .contentShape(Rectangle())
@@ -236,44 +245,58 @@ private extension ServicesPageView {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private func serviceRowStatusIndicator(svc: ServiceDefinition, status: ServiceStatusStyle) -> some View {
-        HStack(spacing: 5) {
-            if viewModel.lifecycleTransition(forServiceID: svc.id) != nil {
+    private func serviceRowStatusIndicator(
+        svc: ServiceDefinition,
+        status: ServiceStatusStyle,
+        isRunning: Bool
+    ) -> some View {
+        let transition = viewModel.lifecycleTransition(forServiceID: svc.id)
+        return HStack(spacing: 5) {
+            if let transition {
                 ProgressView()
                     .controlSize(.mini)
-                    .scaleEffect(0.75)
-                    .frame(width: 11, height: 11)
+                    .scaleEffect(0.7)
+                    .frame(width: 10, height: 10)
+                Text(transition.progressLabel)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(LoftPalette.accent)
             } else {
                 Circle()
                     .fill(status.tint)
                     .frame(width: 7, height: 7)
+                    .shadow(color: isRunning ? status.tint.opacity(0.75) : .clear, radius: 4)
+                Text(status.label)
+                    .font(.system(size: 10, weight: isRunning ? .semibold : .medium))
+                    .foregroundStyle(isRunning ? status.tint : LoftPalette.muted)
             }
-            StatusPill(
-                text: svc.mode == .launchd ? "Launchd" : "Loft",
-                tint: svc.mode == .launchd ? LoftPalette.sapphire : LoftPalette.accent
-            )
         }
+        .padding(.horizontal, 7.5)
+        .padding(.vertical, 3.5)
+        .background(
+            (transition != nil ? LoftPalette.accent : (isRunning ? status.tint : LoftPalette.muted))
+                .opacity(isRunning || transition != nil ? 0.16 : 0.10),
+            in: Capsule()
+        )
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     @ViewBuilder
-    private func serviceRowBadges(svc: ServiceDefinition, matched: ServiceGroup?) -> some View {
+    private func serviceRowBadges(svc: ServiceDefinition, matched: ServiceGroup?, isRunning: Bool) -> some View {
         let port = matched?.listeningSockets.first?.port ?? svc.expectedPorts.first
-        let mem = matched?.totalFootprintBytes ?? 0
-        if port != nil || mem > 0 {
-            LoftFlowLayout(horizontalSpacing: 5, verticalSpacing: 3) {
-                if let port {
-                    Text(verbatim: ":\(port)")
-                        .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .foregroundStyle(LoftPalette.detail)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(LoftPalette.inset.opacity(0.72), in: Capsule())
-                }
-                if mem > 0 {
-                    Text(CLIJSON.formatBytes(mem))
-                        .font(.system(size: 10, weight: .medium).monospacedDigit())
-                        .foregroundStyle(LoftPalette.detail)
-                }
+        let memBytes = matched?.totalFootprintBytes ?? 0
+        HStack(spacing: 5) {
+            Text(svc.mode == .launchd ? "Launchd" : "Mode A")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(isRunning ? LoftPalette.detail : LoftPalette.muted)
+            if let port {
+                Text(verbatim: ":\(port)")
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(isRunning ? LoftPalette.accent : LoftPalette.muted)
+            }
+            if memBytes > 0 {
+                Text(CLIJSON.formatBytes(memBytes))
+                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                    .foregroundStyle(LoftPalette.detail)
             }
         }
     }
