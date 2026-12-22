@@ -296,7 +296,13 @@ extension BuildContext {
     }
 
     func resolveProjectInfo(for tree: ProcessTree) -> ProjectInfo? {
-        let candidateCWDs = ([tree.root.cwd] + tree.allNodes.sorted { $0.pid < $1.pid }.map(\.cwd))
+        if tree.root.role == .launcherHost || tree.root.role == .nonLauncherAppBundle {
+            return nil
+        }
+        let nonLauncherNodes = tree.allNodes
+            .filter { $0.role != .launcherHost }
+            .sorted { $0.pid < $1.pid }
+        let candidateCWDs = ([tree.root.cwd] + nonLauncherNodes.map(\.cwd))
             .compactMap { $0 }
             .filter { $0 != "/" && $0 != homeDirectory }
         guard let cwd = candidateCWDs.first else { return nil }
@@ -407,39 +413,47 @@ extension BuildContext {
         return map
     }
 
+    struct RoleResolutionContext {
+        let selfPID: Int32
+        let managedRootPIDs: Set<Int32>
+        let registeredLaunchdLabels: Set<String>
+        let launcherNames: Set<String>
+    }
+
     static func resolveAllRoles(
         pidMap: [Int32: RawProcessInfo],
-        selfPID: Int32,
-        managedPIDs: Set<Int32>,
         launchdSnapshot: LaunchdSnapshot,
-        launchers: [String]
+        context: RoleResolutionContext
     ) -> [Int32: NodeBoundaryRole] {
-        let launcherSet = Set(launchers.map { $0.lowercased() })
-        return pidMap.mapValues { proc in
+        pidMap.mapValues { proc in
             resolveRole(
                 proc: proc,
-                selfPID: selfPID,
-                managedRootPIDs: managedPIDs,
                 launchdJob: launchdSnapshot.jobsByPID[proc.pid],
-                launcherNames: launcherSet
+                context: context
             )
         }
     }
 
-    static func resolveRole(
+    private static let shellNames: Set<String> = ["sh", "zsh", "bash", "fish", "nu"]
+
+    private static func resolveRole(
         proc: RawProcessInfo,
-        selfPID: Int32,
-        managedRootPIDs: Set<Int32>,
         launchdJob: LaunchdJobInfo?,
-        launcherNames: Set<String>
+        context: RoleResolutionContext
     ) -> NodeBoundaryRole {
         let baseName = executableBaseName(proc).lowercased()
-        if proc.pid == selfPID || baseName == "loftapp" { return .selfSupervisor }
-        if managedRootPIDs.contains(proc.pid) { return .managedServiceRoot }
-        if let job = launchdJob, !job.isApplicationGUI { return .nonGuiLaunchdJobRoot }
-        if launcherNames.contains(baseName) || matchesAppBundleName(proc.executablePath, in: launcherNames) {
+        if proc.pid == context.selfPID || baseName == "loftapp" { return .selfSupervisor }
+        if context.managedRootPIDs.contains(proc.pid) { return .managedServiceRoot }
+        if let job = launchdJob, !job.isApplicationGUI, context.registeredLaunchdLabels.contains(job.label) {
+            return .nonGuiLaunchdJobRoot
+        }
+        let isLauncher = context.launcherNames.contains(baseName)
+            || matchesAppBundleName(proc.executablePath, in: context.launcherNames)
+        if isLauncher && !shellNames.contains(baseName) {
             return .launcherHost
         }
+        if let job = launchdJob, !job.isApplicationGUI { return .nonGuiLaunchdJobRoot }
+        if isLauncher { return .launcherHost }
         if let exe = proc.executablePath,
            exe.contains(".app/Contents/MacOS/"),
            !exe.contains(".framework/"),

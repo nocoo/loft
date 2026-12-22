@@ -60,9 +60,10 @@ public struct OwnershipConfig: Sendable, Codable, Equatable {
         ownLaunchdPrefixes: [],
         defaultLaunchdPrefix: "com.loft.service.",
         launchers: [
-            "Antigravity", "Cursor", "Code", "Claude", "Codex",
-            "Kaku", "Terminal", "iTerm2", "Ghostty", "Warp", "Alacritty", "Herdr",
-            "tmux", "zsh", "bash", "fish"
+            "Antigravity", "Cursor", "Code", "Claude", "Codex", "Orca",
+            "Kaku", "Terminal", "iTerm2", "Ghostty", "Warp", "Alacritty",
+            "WezTerm", "wezterm-gui", "kitty", "Herdr", "herdr-core", "hc",
+            "tmux", "zellij", "screen", "zsh", "bash", "fish", "sh", "nu", "sshd"
         ],
         codingAgents: ["Antigravity", "Cursor", "Claude", "Codex"],
         loginPathOverride: nil

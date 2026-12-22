@@ -122,4 +122,52 @@ final class ProcessTreeBoundaryRegressionTests: XCTestCase {
         XCTAssertTrue(allTrees.contains { $0.root.pid == 310 })
         XCTAssertFalse(allTrees.contains { $0.root.pid == 100 && $0.allNodes.contains { $0.pid == 310 } })
     }
+
+    func testLaunchdTerminalHostIsNotMisattributedToChildShellProject() {
+        let herdr = makeProc(
+            pid: 1149,
+            comm: "herdr",
+            exe: "/opt/homebrew/Cellar/herdr/0.9.5/bin/herdr",
+            args: ["herdr", "server"],
+            cwd: "/"
+        )
+        let idleShell = makeProc(
+            pid: 1192,
+            ppid: 1149,
+            comm: "-zsh",
+            exe: "/bin/zsh",
+            cwd: "/Users/nocoo/workspace/personal/raven"
+        )
+        let devShell = makeProc(
+            pid: 1200,
+            ppid: 1149,
+            comm: "-zsh",
+            exe: "/bin/zsh",
+            cwd: "/Users/nocoo/workspace/personal/mico"
+        )
+        let devServer = makeProc(
+            pid: 1201,
+            ppid: 1200,
+            comm: "bun",
+            exe: "/opt/homebrew/bin/bun",
+            args: ["bun", "run", "dev"],
+            cwd: "/Users/nocoo/workspace/personal/mico",
+            ports: [7088]
+        )
+        let job = LaunchdJobInfo(label: "sh.brew.herdr", pid: 1149, isApplicationGUI: false)
+        let groups = ProcessTreeBuilder(config: .default, currentUID: 501, selfPID: 99999).build(
+            processes: [herdr, idleShell, devShell, devServer],
+            launchdSnapshot: LaunchdSnapshot(availability: .available, jobsByPID: [1149: job], jobsByLabel: [:]),
+            services: [],
+            pidStates: [:],
+            caddyRoutes: []
+        )
+
+        XCTAssertFalse(groups.contains { $0.title == "raven" })
+        XCTAssertFalse(groups.contains { $0.trees.contains { $0.root.pid == 1149 } })
+        let mico = groups.first { $0.trees.contains { $0.root.pid == 1201 } }
+        XCTAssertEqual(mico?.section, .dev)
+        XCTAssertEqual(mico?.trees.first?.origin.kind, .terminal)
+        XCTAssertEqual(mico?.trees.first?.origin.label, "herdr")
+    }
 }

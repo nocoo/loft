@@ -98,12 +98,16 @@ struct BuildContext {
         self.caddyRoutesByPort = Self.indexLocalCaddyRoutes(caddyRoutes)
         let managedMap = Self.resolveManagedRoots(pidStates: pidStates, pidMap: pidMap, services: services)
         self.managedServiceByRootPID = managedMap
+        let registeredLaunchdLabels = Set(services.filter { $0.mode == .launchd }.map(\.launchd.label))
         self.roles = Self.resolveAllRoles(
             pidMap: pidMap,
-            selfPID: selfPID,
-            managedPIDs: Set(managedMap.keys),
             launchdSnapshot: launchdSnapshot,
-            launchers: config.ownership.launchers
+            context: RoleResolutionContext(
+                selfPID: selfPID,
+                managedRootPIDs: Set(managedMap.keys),
+                registeredLaunchdLabels: registeredLaunchdLabels,
+                launcherNames: Set(config.ownership.launchers.map { $0.lowercased() })
+            )
         )
     }
 
@@ -111,7 +115,9 @@ struct BuildContext {
         var triggerPIDs = Set(byPID.values.filter { !$0.listeningSockets.isEmpty }.map(\.pid))
         triggerPIDs.formUnion(managedServiceByRootPID.keys)
         for (pid, job) in launchdSnapshot.jobsByPID where !job.isApplicationGUI && byPID[pid] != nil {
-            triggerPIDs.insert(pid)
+            if roles[pid] != .launcherHost {
+                triggerPIDs.insert(pid)
+            }
         }
 
         var rootCandidates: [Int32: Bool] = [:]

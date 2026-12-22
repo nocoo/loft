@@ -32,6 +32,13 @@ public enum OriginEnricher {
                 return OriginInfo(kind: .codingAgent, label: name, ancestorChain: chainNames)
             }
         }
+        let shellSet: Set<String> = ["zsh", "bash", "fish", "sh", "nu"]
+        if let outerHost = chainNames.first(where: {
+            let lower = $0.lowercased()
+            return terminalSet.contains(lower) && !shellSet.contains(lower)
+        }) {
+            return OriginInfo(kind: .terminal, label: outerHost, ancestorChain: chainNames)
+        }
         for name in chainNames {
             let lower = name.lowercased()
             if terminalSet.contains(lower) {
