@@ -235,7 +235,6 @@ private extension ServicesPageView {
         let selected = selectedServiceID == svc.id
         let status = ServiceStatusStyle.resolve(state: matched?.serviceState, hasSnapshot: viewModel.snapshot != nil)
         let meta = viewModel.hexlyMetadata(for: svc)
-        let prefix = meta?.identity.emoji.map { "\($0) " } ?? ""
         return HStack(alignment: .center, spacing: 9) {
             RoundedRectangle(cornerRadius: 2, style: .continuous)
                 .fill(active ? rowTint : Color.clear)
@@ -244,7 +243,7 @@ private extension ServicesPageView {
                 .saturation(active ? 1.0 : 0.25)
                 .opacity(active ? 1.0 : 0.58)
             VStack(alignment: .leading, spacing: 3) {
-                Text("\(prefix)\(svc.name)")
+                Text(svc.name)
                     .font(.system(size: 13, weight: selected || isRunning ? .semibold : .medium))
                     .foregroundStyle(active || selected ? Color.primary : Color.primary.opacity(0.62))
                     .fixedSize(horizontal: false, vertical: true)

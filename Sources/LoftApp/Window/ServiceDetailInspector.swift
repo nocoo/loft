@@ -72,12 +72,11 @@ struct ServiceDetailInspector: View {
 
     private func detailHeader(status: ServiceStatusStyle) -> some View {
         let meta = viewModel.hexlyMetadata(for: service)
-        let prefix = meta?.identity.emoji.map { "\($0) " } ?? ""
         return HStack(alignment: .top, spacing: 12) {
             GroupIconView(descriptor: iconDescriptor, size: 40)
             VStack(alignment: .leading, spacing: 5) {
                 LoftFlowLayout(horizontalSpacing: 7, verticalSpacing: 4) {
-                    Text("\(prefix)\(service.name)")
+                    Text(service.name)
                         .font(.system(size: 18, weight: .bold))
                         .fixedSize(horizontal: false, vertical: true)
                     StatusPill(

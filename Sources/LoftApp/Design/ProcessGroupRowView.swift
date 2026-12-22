@@ -57,8 +57,7 @@ struct ProcessGroupRowView: View {
                 GroupIconView(descriptor: viewModel.resolvedLogo(for: group), size: 24)
                 VStack(alignment: .leading, spacing: 2) {
                     LoftFlowLayout(horizontalSpacing: 5, verticalSpacing: 2) {
-                        let titlePrefix = meta?.identity.emoji.map { "\($0) " } ?? ""
-                        Text("\(titlePrefix)\(group.title)")
+                        Text(group.title)
                             .font(.system(size: 12.5, weight: .semibold))
                             .fixedSize(horizontal: false, vertical: true)
                         serviceModeBadge

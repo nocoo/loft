@@ -92,8 +92,7 @@ struct ProcessGroupDetailSheetView: View {
             GroupIconView(descriptor: viewModel.resolvedLogo(for: group), size: 42)
             VStack(alignment: .leading, spacing: 5) {
                 LoftFlowLayout(horizontalSpacing: 6, verticalSpacing: 4) {
-                    let prefix = meta?.identity.emoji.map { "\($0) " } ?? ""
-                    Text("\(prefix)\(group.title)")
+                    Text(group.title)
                         .font(.system(size: 17.5, weight: .bold))
                         .fixedSize(horizontal: false, vertical: true)
                     sectionPill
