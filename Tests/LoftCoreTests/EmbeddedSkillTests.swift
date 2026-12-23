@@ -243,8 +243,12 @@ private final class SkillLifecycleHarness:
             processScanner: self, launchdInspector: launchd, caddyClient: caddy, clock: clock
         )
         let terminator = SafeTerminator(
-            paths: paths, signaler: self, identityChecker: self, clock: clock,
-            currentUID: uid, selfPID: 99999
+            paths: paths,
+            signaler: self,
+            identityChecker: self,
+            clock: clock,
+            currentUID: uid,
+            selfPID: 99999
         )
         let runner = ManagedProcessRunner(
             paths: paths, spawner: self, pathResolver: self, identityChecker: self, clock: clock
