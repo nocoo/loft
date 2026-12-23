@@ -123,51 +123,7 @@ final class EmbeddedSkillTests: XCTestCase {
             isCustomProfile: true
         )
         let defs = try loadOutputSchemaDefs()
-        let harness = SkillLifecycleHarness(uid: getuid())
-        let clock = SystemClock()
-        let launchd = LaunchdInspector(executor: harness, launchAgentsDir: paths.userLaunchAgentsDir)
-        let caddy = CaddyClient(transport: harness)
-        let coordinator = ScanCoordinator(
-            processScanner: harness,
-            launchdInspector: launchd,
-            caddyClient: caddy,
-            clock: clock
-        )
-        let terminator = SafeTerminator(
-            paths: paths,
-            signaler: harness,
-            identityChecker: harness,
-            clock: clock,
-            currentUID: getuid(),
-            selfPID: 99999
-        )
-        let runner = ManagedProcessRunner(
-            paths: paths,
-            spawner: harness,
-            identityChecker: harness,
-            pathResolver: harness,
-            clock: clock
-        )
-        let ctx = CLIRuntimeContext(
-            paths: paths,
-            configStore: ConfigStore(paths: paths),
-            serviceStore: ServiceStore(paths: paths),
-            scanCoordinator: coordinator,
-            launchdInspector: launchd,
-            terminator: terminator,
-            runner: runner,
-            launchAgentManager: LaunchAgentManager(
-                paths: paths,
-                launchctl: harness,
-                pathResolver: harness,
-                terminator: terminator,
-                runner: runner
-            ),
-            caddyClient: caddy,
-            socketClient: harness,
-            pathResolver: harness,
-            clock: clock
-        )
+        let ctx = SkillLifecycleHarness(uid: getuid()).makeContext(paths: paths)
         return SkillTestEnv(tmp: tmp, ctx: ctx, defs: defs)
     }
 
@@ -277,6 +233,39 @@ private final class SkillLifecycleHarness:
 
     init(uid: UInt32) {
         self.uid = uid
+    }
+
+    func makeContext(paths: ConfigPaths) -> CLIRuntimeContext {
+        let clock = SystemClock()
+        let launchd = LaunchdInspector(executor: self, launchAgentsDir: paths.userLaunchAgentsDir)
+        let caddy = CaddyClient(transport: self)
+        let coordinator = ScanCoordinator(
+            processScanner: self, launchdInspector: launchd, caddyClient: caddy, clock: clock
+        )
+        let terminator = SafeTerminator(
+            paths: paths, signaler: self, identityChecker: self, clock: clock,
+            currentUID: uid, selfPID: 99999
+        )
+        let runner = ManagedProcessRunner(
+            paths: paths, spawner: self, pathResolver: self, identityChecker: self, clock: clock
+        )
+        let launchAgent = LaunchAgentManager(
+            paths: paths, executor: self, pathResolver: self, terminator: terminator, runner: runner
+        )
+        return CLIRuntimeContext(
+            paths: paths,
+            configStore: ConfigStore(paths: paths),
+            serviceStore: ServiceStore(paths: paths),
+            scanCoordinator: coordinator,
+            launchdInspector: launchd,
+            terminator: terminator,
+            runner: runner,
+            launchAgentManager: launchAgent,
+            caddyClient: caddy,
+            socketClient: self,
+            pathResolver: self,
+            clock: clock
+        )
     }
 
     func scan(includeDetailsForNonListeners: Set<Int32>, boundaryHints: ProcessBoundaryHints) -> ProcessScanResult {
