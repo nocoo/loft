@@ -172,6 +172,15 @@ public final class LaunchdInspector: @unchecked Sendable {
         }
     }
 
+    private static let systemLabelPrefixes = ["com.apple.", "com.openssh."]
+
+    private static func shouldQueryPrint(row: ListRow, existing: LaunchdJobInfo?) -> Bool {
+        guard row.pid != nil, !row.isApplicationGUI else { return false }
+        if systemLabelPrefixes.contains(where: { row.label.hasPrefix($0) }) { return false }
+        guard let existing else { return true }
+        return !existing.hasKeepAlive && !existing.hasRunAtLoad
+    }
+
     private func refreshSnapshot(queryPrintForRunning: Bool) -> LaunchdSnapshot {
         let plistJobs = scanPlistFiles()
         guard case let .success(listResult) = executor.run(arguments: ["list"], timeoutSec: 2.0),
@@ -187,8 +196,7 @@ public final class LaunchdInspector: @unchecked Sendable {
             var existing = byLabel[row.label]
             var keepAlive = existing?.hasKeepAlive ?? false
             var runAtLoad = existing?.hasRunAtLoad ?? false
-            let needsPrint = existing == nil || (!keepAlive && !runAtLoad)
-            if queryPrintForRunning, row.pid != nil, !row.isApplicationGUI, needsPrint {
+            if queryPrintForRunning, Self.shouldQueryPrint(row: row, existing: existing) {
                 if case let .success(printOut) = executor.run(
                     arguments: ["print", "gui/\(uid)/\(row.label)"],
                     timeoutSec: 1.0

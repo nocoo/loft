@@ -2,19 +2,24 @@ import Darwin
 import Foundation
 import XCTest
 
-final class LoftCLIE2ETests: XCTestCase {
-    private var tmpDir = URL(fileURLWithPath: "/tmp")
-
-    override func setUpWithError() throws {
-        tmpDir = URL(fileURLWithPath: "/tmp/loft-e2e-\(UUID().uuidString.prefix(6))")
-        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+private enum LoftE2EHarness {
+    struct E2EResult {
+        let code: Int32
+        let out: String
+        let err: String
     }
 
-    override func tearDownWithError() throws {
-        try? FileManager.default.removeItem(at: tmpDir)
+    private final class PipeBox: @unchecked Sendable {
+        var data = Data()
     }
 
-    private func resolveLoftBinary() throws -> URL {
+    static func makeTmpDir() throws -> URL {
+        let dir = URL(fileURLWithPath: "/tmp/loft-e2e-\(UUID().uuidString.prefix(6))")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    static func resolveLoftBinary() throws -> URL {
         if let envPath = ProcessInfo.processInfo.environment["LOFT_BIN"],
            FileManager.default.isExecutableFile(atPath: envPath) {
             return URL(fileURLWithPath: envPath)
@@ -30,17 +35,7 @@ final class LoftCLIE2ETests: XCTestCase {
         throw XCTSkip("loft binary not found; set LOFT_BIN or run swift build")
     }
 
-    private struct E2EResult {
-        let code: Int32
-        let out: String
-        let err: String
-    }
-
-    private final class PipeBox: @unchecked Sendable {
-        var data = Data()
-    }
-
-    private func runLoft(_ args: [String], configDir: String? = nil) throws -> E2EResult {
+    static func runLoft(_ args: [String], configDir: String? = nil) throws -> E2EResult {
         let bin = try resolveLoftBinary()
         let proc = Process()
         proc.executableURL = bin
@@ -82,77 +77,112 @@ final class LoftCLIE2ETests: XCTestCase {
         return E2EResult(code: proc.terminationStatus, out: out, err: err)
     }
 
-    private func spawnDetachedListener(portFile: URL, ignoreTerm: Bool) throws -> (pid: Int32, port: Int) {
+    static func spawnDetachedListener(portFile: URL, ignoreTerm: Bool) throws -> (pid: Int32, port: Int) {
         let script = """
         import os, signal, socket, time
+        if os.fork() > 0:
+            os._exit(0)
+        os.setsid()
         if \(ignoreTerm ? "True" : "False"):
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
         srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         srv.bind(('127.0.0.1', 0))
         srv.listen(4)
-        with open('\(portFile.path)', 'w') as f:
-            f.write(str(srv.getsockname()[1]))
-            f.flush()
+        with open('\(portFile.path)', 'w') as fh:
+            fh.write(f'{os.getpid()}:{srv.getsockname()[1]}')
+            fh.flush()
         while True:
             time.sleep(0.2)
         """
-        _ = try runLoft([
-            "add", "--id", "tmp-holder", "--cwd", tmpDir.path, "--json",
-            "--", "/usr/bin/python3", "-c", script
-        ], configDir: tmpDir.path)
-        let start = try runLoft(["start", "tmp-holder", "--json"], configDir: tmpDir.path)
-        let startObj = try JSONSerialization.jsonObject(with: Data(start.out.utf8)) as? [String: Any]
-        let childPID = Int32(((startObj?["data"] as? [String: Any])?["pid"] as? Int) ?? 0)
-        _ = try runLoft(["rm", "tmp-holder", "--yes", "--json"], configDir: tmpDir.path)
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        proc.arguments = ["-c", script]
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+        proc.standardInput = FileHandle.nullDevice
+        try proc.run()
+        proc.waitUntilExit()
+
         let deadline = Date().addingTimeInterval(5)
         while Date() < deadline {
-            if let raw = try? String(contentsOf: portFile, encoding: .utf8),
-               let port = Int(raw.trimmingCharacters(in: .whitespacesAndNewlines)), port > 0, childPID > 0 {
-                return (childPID, port)
+            if let raw = try? String(contentsOf: portFile, encoding: .utf8) {
+                let parts = raw.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ":")
+                if parts.count == 2, let pid = Int32(parts[0]), let port = Int(parts[1]), pid > 0, port > 0 {
+                    return (pid, port)
+                }
             }
             Thread.sleep(forTimeInterval: 0.05)
         }
-        if childPID > 0 { _ = Darwin.kill(childPID, SIGKILL) }
         throw NSError(domain: "LoftE2E", code: 1, userInfo: [NSLocalizedDescriptionKey: "Listener timeout"])
+    }
+}
+
+final class LoftCLIStandaloneE2ETests: XCTestCase {
+    private var tmpDir = URL(fileURLWithPath: "/tmp")
+
+    override func setUpWithError() throws {
+        tmpDir = try LoftE2EHarness.makeTmpDir()
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: tmpDir)
     }
 
     func testStandaloneAndIntrospectionCommandsE2E() throws {
-        XCTAssertEqual(try runLoft(["--version"]).code, 0)
-        XCTAssertTrue(try runLoft(["--help"]).out.contains("loft --skill"))
-        XCTAssertTrue(try runLoft(["--skill"]).out.contains("Decision Tree"))
+        XCTAssertEqual(try LoftE2EHarness.runLoft(["--version"]).code, 0)
+        XCTAssertTrue(try LoftE2EHarness.runLoft(["--help"]).out.contains("loft --skill"))
+        XCTAssertTrue(try LoftE2EHarness.runLoft(["--skill"]).out.contains("Decision Tree"))
         for target in ["config", "services", "output"] {
-            XCTAssertEqual(try runLoft(["schema", "--target", target]).code, 0)
+            XCTAssertEqual(try LoftE2EHarness.runLoft(["schema", "--target", target]).code, 0)
         }
 
-        let cfgSet = try runLoft(["config", "set", "alerts.memoryWarnMB", "2048", "--json"], configDir: tmpDir.path)
+        let cfgSet = try LoftE2EHarness.runLoft(
+            ["config", "set", "alerts.memoryWarnMB", "2048", "--json"],
+            configDir: tmpDir.path
+        )
         XCTAssertEqual(cfgSet.code, 0)
-        let cfgGet = try runLoft(["config", "get", "alerts.memoryWarnMB"], configDir: tmpDir.path)
+        let cfgGet = try LoftE2EHarness.runLoft(["config", "get", "alerts.memoryWarnMB"], configDir: tmpDir.path)
         XCTAssertEqual(cfgGet.out.trimmingCharacters(in: .whitespacesAndNewlines), "2048")
-        XCTAssertEqual(try runLoft(["ls", "--json"], configDir: tmpDir.path).code, 0)
-        let doc = try runLoft(["doctor", "--json"], configDir: tmpDir.path)
+        XCTAssertEqual(try LoftE2EHarness.runLoft(["ls", "--json"], configDir: tmpDir.path).code, 0)
+        let doc = try LoftE2EHarness.runLoft(["doctor", "--json"], configDir: tmpDir.path)
         XCTAssertEqual(doc.code, 0)
         XCTAssertTrue(doc.out.contains("\"healthy\""))
     }
+}
+
+final class LoftCLIModeAJourneyE2ETests: XCTestCase {
+    private var tmpDir = URL(fileURLWithPath: "/tmp")
+
+    override func setUpWithError() throws {
+        tmpDir = try LoftE2EHarness.makeTmpDir()
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: tmpDir)
+    }
 
     func testExitCodes1To3AndModeAJourneyE2E() throws {
-        XCTAssertEqual(try runLoft(["inspect", "id:missing", "--json"], configDir: tmpDir.path).code, 1)
-        XCTAssertEqual(try runLoft(["kill", "--yes"], configDir: tmpDir.path).code, 2)
-        XCTAssertEqual(try runLoft(["clean", "--agent-idle", "4h", "--json"], configDir: tmpDir.path).code, 2)
+        XCTAssertEqual(try LoftE2EHarness.runLoft(["inspect", "id:missing", "--json"], configDir: tmpDir.path).code, 1)
+        XCTAssertEqual(try LoftE2EHarness.runLoft(["kill", "--yes"], configDir: tmpDir.path).code, 2)
+        XCTAssertEqual(
+            try LoftE2EHarness.runLoft(["clean", "--agent-idle", "4h", "--json"], configDir: tmpDir.path).code,
+            2
+        )
 
         let longDir = "/tmp/loft-too-long-" + String(repeating: "x", count: 100)
-        let badDoc = try runLoft(["doctor", "--json"], configDir: longDir)
+        let badDoc = try LoftE2EHarness.runLoft(["doctor", "--json"], configDir: longDir)
         XCTAssertTrue(badDoc.out.contains("\"socketPathValid\" : false"))
 
-        let add = try runLoft([
+        let add = try LoftE2EHarness.runLoft([
             "add", "--id", "sleeper", "--cwd", tmpDir.path, "--json",
             "--", "/usr/bin/python3", "-c", "import time; print('ready', flush=True); time.sleep(30)"
         ], configDir: tmpDir.path)
         XCTAssertEqual(add.code, 0)
-        XCTAssertEqual(try runLoft([
+        XCTAssertEqual(try LoftE2EHarness.runLoft([
             "add", "--id", "sleeper", "--cwd", tmpDir.path, "--json", "--", "/usr/bin/python3"
         ], configDir: tmpDir.path).code, 2)
 
-        let start = try runLoft(["start", "sleeper", "--json"], configDir: tmpDir.path)
+        let start = try LoftE2EHarness.runLoft(["start", "sleeper", "--json"], configDir: tmpDir.path)
         XCTAssertEqual(start.code, 0)
         let startObj = try JSONSerialization.jsonObject(with: Data(start.out.utf8)) as? [String: Any]
         let childPID = Int32(((startObj?["data"] as? [String: Any])?["pid"] as? Int) ?? 0)
@@ -160,43 +190,73 @@ final class LoftCLIE2ETests: XCTestCase {
         defer { if childPID > 0 { _ = Darwin.kill(childPID, SIGKILL) } }
 
         Thread.sleep(forTimeInterval: 0.2)
-        XCTAssertEqual(try runLoft(["logs", "sleeper", "-n", "10", "--json"], configDir: tmpDir.path).code, 0)
-        XCTAssertEqual(try runLoft(["stop", "id:sleeper", "--json"], configDir: tmpDir.path).code, 0)
-        XCTAssertEqual(try runLoft(["rm", "sleeper", "--yes", "--json"], configDir: tmpDir.path).code, 0)
+        XCTAssertEqual(
+            try LoftE2EHarness.runLoft(["logs", "sleeper", "-n", "10", "--json"], configDir: tmpDir.path).code,
+            0
+        )
+        XCTAssertEqual(try LoftE2EHarness.runLoft(["stop", "id:sleeper", "--json"], configDir: tmpDir.path).code, 0)
+        XCTAssertEqual(
+            try LoftE2EHarness.runLoft(["rm", "sleeper", "--yes", "--json"], configDir: tmpDir.path).code,
+            0
+        )
 
-        _ = try runLoft(["add", "--id", "sys", "--cwd", tmpDir.path, "--", "/bin/sleep", "30"], configDir: tmpDir.path)
-        let stSys = try runLoft(["start", "sys", "--json"], configDir: tmpDir.path)
+        _ = try LoftE2EHarness.runLoft(
+            ["add", "--id", "sys", "--cwd", tmpDir.path, "--", "/bin/sleep", "30"],
+            configDir: tmpDir.path
+        )
+        let stSys = try LoftE2EHarness.runLoft(["start", "sys", "--json"], configDir: tmpDir.path)
         let sysObj = try JSONSerialization.jsonObject(with: Data(stSys.out.utf8)) as? [String: Any]
         let sysPID = Int32(((sysObj?["data"] as? [String: Any])?["pid"] as? Int) ?? 0)
         defer { if sysPID > 0 { _ = Darwin.kill(sysPID, SIGKILL) } }
-        let stopProtected = try runLoft(["stop", "id:sys", "--json"], configDir: tmpDir.path)
+        let stopProtected = try LoftE2EHarness.runLoft(["stop", "id:sys", "--json"], configDir: tmpDir.path)
         XCTAssertEqual(stopProtected.code, 3)
         XCTAssertTrue(stopProtected.out.contains("TARGET_PROTECTED"))
-        _ = try runLoft(["rm", "sys", "--yes", "--json"], configDir: tmpDir.path)
+        _ = try LoftE2EHarness.runLoft(["rm", "sys", "--yes", "--json"], configDir: tmpDir.path)
+    }
+}
+
+final class LoftCLISavePromoteAndKillE2ETests: XCTestCase {
+    private var tmpDir = URL(fileURLWithPath: "/tmp")
+
+    override func setUpWithError() throws {
+        tmpDir = try LoftE2EHarness.makeTmpDir()
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: tmpDir)
     }
 
     func testExitCodes4And5SavePromoteDryRunAndForceKillE2E() throws {
         let portFile = tmpDir.appendingPathComponent("p1.txt")
-        let holder = try spawnDetachedListener(portFile: portFile, ignoreTerm: true)
+        let holder = try LoftE2EHarness.spawnDetachedListener(portFile: portFile, ignoreTerm: true)
         defer { _ = Darwin.kill(holder.pid, SIGKILL) }
 
-        XCTAssertEqual(try runLoft(["inspect", "port:\(holder.port)", "--json"], configDir: tmpDir.path).code, 0)
         XCTAssertEqual(
-            try runLoft(["save", "port:\(holder.port)", "--id", "savedsvc", "--json"], configDir: tmpDir.path).code,
+            try LoftE2EHarness.runLoft(["inspect", "port:\(holder.port)", "--json"], configDir: tmpDir.path).code,
             0
         )
-        let dryProm = try runLoft(["promote", "savedsvc", "--dry-run", "--json"], configDir: tmpDir.path)
+        XCTAssertEqual(
+            try LoftE2EHarness.runLoft(
+                ["save", "port:\(holder.port)", "--id", "savedsvc", "--json"],
+                configDir: tmpDir.path
+            ).code,
+            0
+        )
+        let dryProm = try LoftE2EHarness.runLoft(
+            ["promote", "savedsvc", "--dry-run", "--json"],
+            configDir: tmpDir.path
+        )
         XCTAssertEqual(dryProm.code, 0)
         XCTAssertTrue(dryProm.out.contains("com.loft.service.savedsvc"))
 
-        XCTAssertEqual(try runLoft([
+        XCTAssertEqual(try LoftE2EHarness.runLoft([
             "add", "--id", "conflict", "--cwd", tmpDir.path, "--port", "\(holder.port)", "--json",
             "--", "/usr/bin/python3", "-c", "import time; time.sleep(5)"
         ], configDir: tmpDir.path).code, 0)
-        XCTAssertEqual(try runLoft(["start", "conflict", "--json"], configDir: tmpDir.path).code, 5)
-        XCTAssertEqual(try runLoft(["restart", "conflict", "--json"], configDir: tmpDir.path).code, 5)
+        XCTAssertEqual(try LoftE2EHarness.runLoft(["start", "conflict", "--json"], configDir: tmpDir.path).code, 5)
+        XCTAssertEqual(try LoftE2EHarness.runLoft(["restart", "conflict", "--json"], configDir: tmpDir.path).code, 5)
 
-        let timeoutStop = try runLoft(
+        let timeoutStop = try LoftE2EHarness.runLoft(
             ["stop", "port:\(holder.port)", "--timeout", "1", "--json"],
             configDir: tmpDir.path
         )
@@ -204,9 +264,10 @@ final class LoftCLIE2ETests: XCTestCase {
         let stopObj = try JSONSerialization.jsonObject(with: Data(timeoutStop.out.utf8)) as? [String: Any]
         let token = ((stopObj?["data"] as? [String: Any])?["forceToken"] as? String) ?? ""
         XCTAssertFalse(token.isEmpty)
-        XCTAssertEqual(
-            try runLoft(["kill", "--force-token", token, "--yes", "--json"], configDir: tmpDir.path).code,
-            0
+        let forceKill = try LoftE2EHarness.runLoft(
+            ["kill", "--force-token", token, "--yes", "--json"],
+            configDir: tmpDir.path
         )
+        XCTAssertEqual(forceKill.code, 0)
     }
 }
