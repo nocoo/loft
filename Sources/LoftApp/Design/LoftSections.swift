@@ -269,7 +269,6 @@ struct GroupIconView: View {
             .popover(isPresented: $showingInfo, arrowEdge: .trailing) {
                 infoPopoverContent(meta)
             }
-            .help(meta.identity.preferredDescription ?? meta.identity.id)
     }
 
     private func infoPopoverContent(_ meta: HexlyProjectMetadata) -> some View {
@@ -291,8 +290,9 @@ struct GroupIconView: View {
                 .font(.system(size: 10, design: .monospaced))
                 .foregroundStyle(LoftPalette.muted)
         }
-        .padding(10)
-        .frame(maxWidth: 260, alignment: .leading)
+        .padding(12)
+        .frame(width: 250, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func badgeStyle(for kind: RuntimeKind) -> (symbol: String, tint: Color) {
