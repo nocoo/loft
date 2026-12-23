@@ -1,3 +1,4 @@
+<p align="center"><img src="logo.png" width="128" alt="Loft logo" /></p>
 <h1 align="center">Loft</h1>
 <p align="center">macOS 原生端口、异构进程树与双模式服务管理器</p>
 <p align="center"><a href="docs/README.en.md">English</a> · <a href="docs/README.md">设计文档索引</a> · <a href="docs/04-cli-and-skill-protocol.md">CLI 与 Skill 协议</a></p>

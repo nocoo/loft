@@ -1,3 +1,4 @@
+<p align="center"><img src="../logo.png" width="128" alt="Loft logo" /></p>
 <h1 align="center">Loft</h1>
 <p align="center">Native macOS Port, Heterogeneous Process-Tree &amp; Dual-Mode Service Manager</p>
 <p align="center"><a href="../README.md">简体中文</a> · <a href="README.md">Design Docs Index</a> · <a href="04-cli-and-skill-protocol.md">CLI &amp; Skill Protocol</a></p>

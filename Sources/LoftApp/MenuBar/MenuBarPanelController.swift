@@ -187,10 +187,14 @@ private enum LoftStatusIcon {
         let centersY: [CGFloat] = [5.4, 9.0, 12.6]
         for (index, cy) in centersY.enumerated() {
             let path = NSBezierPath()
-            path.move(to: NSPoint(x: 9.0, y: cy + 3.1))
-            path.line(to: NSPoint(x: 15.6, y: cy))
-            path.line(to: NSPoint(x: 9.0, y: cy - 3.1))
-            path.line(to: NSPoint(x: 2.4, y: cy))
+            path.move(to: NSPoint(x: 8.2, y: cy + 2.7))
+            path.line(to: NSPoint(x: 9.8, y: cy + 2.7))
+            path.line(to: NSPoint(x: 15.0, y: cy + 0.3))
+            path.line(to: NSPoint(x: 15.0, y: cy - 0.3))
+            path.line(to: NSPoint(x: 9.8, y: cy - 2.7))
+            path.line(to: NSPoint(x: 8.2, y: cy - 2.7))
+            path.line(to: NSPoint(x: 3.0, y: cy - 0.3))
+            path.line(to: NSPoint(x: 3.0, y: cy + 0.3))
             path.close()
             if index == 2 {
                 strokeColor.withAlphaComponent(fillAlpha).setFill()
