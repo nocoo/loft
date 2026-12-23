@@ -239,7 +239,7 @@ private extension ServicesPageView {
             RoundedRectangle(cornerRadius: 2, style: .continuous)
                 .fill(active ? rowTint : Color.clear)
                 .frame(width: 3, height: 34)
-            GroupIconView(descriptor: resolvedIcon(for: svc, matched: matched), size: 28)
+            GroupIconView(descriptor: resolvedIcon(for: svc, matched: matched), size: 28, infoMetadata: meta)
                 .saturation(active ? 1.0 : 0.25)
                 .opacity(active ? 1.0 : 0.58)
             VStack(alignment: .leading, spacing: 3) {
@@ -248,13 +248,6 @@ private extension ServicesPageView {
                     .foregroundStyle(active || selected ? Color.primary : Color.primary.opacity(0.62))
                     .fixedSize(horizontal: false, vertical: true)
                     .multilineTextAlignment(.leading)
-                if let desc = meta?.identity.preferredDescription {
-                    Text(desc)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(isRunning ? LoftPalette.detail : LoftPalette.muted)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
                 serviceRowBadges(svc: svc, matched: matched, isRunning: isRunning)
             }
             Spacer(minLength: 4)
@@ -268,7 +261,8 @@ private extension ServicesPageView {
         isRunning: Bool
     ) -> some View {
         let transition = viewModel.lifecycleTransition(forServiceID: svc.id)
-        return HStack(spacing: 5) {
+        let pillTint = transition != nil ? LoftPalette.accent : (isRunning ? status.tint : LoftPalette.muted)
+        return HStack(spacing: 4) {
             if let transition {
                 ProgressView()
                     .controlSize(.mini)
@@ -280,20 +274,19 @@ private extension ServicesPageView {
             } else {
                 Circle()
                     .fill(status.tint)
-                    .frame(width: 7, height: 7)
+                    .frame(width: 6.5, height: 6.5)
                     .shadow(color: isRunning ? status.tint.opacity(0.75) : .clear, radius: 4)
                 Text(status.label)
-                    .font(.system(size: 10, weight: isRunning ? .semibold : .medium))
+                    .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(isRunning ? status.tint : LoftPalette.muted)
             }
         }
-        .padding(.horizontal, 7.5)
-        .padding(.vertical, 3.5)
-        .background(
-            (transition != nil ? LoftPalette.accent : (isRunning ? status.tint : LoftPalette.muted))
-                .opacity(isRunning || transition != nil ? 0.16 : 0.10),
-            in: Capsule()
-        )
+        .padding(.horizontal, 7)
+        .padding(.vertical, 2.5)
+        .background(pillTint.opacity(isRunning || transition != nil ? 0.14 : 0.10), in: Capsule())
+        .overlay {
+            Capsule().strokeBorder(pillTint.opacity(isRunning || transition != nil ? 0.24 : 0.14), lineWidth: 0.6)
+        }
         .fixedSize(horizontal: true, vertical: false)
     }
 
@@ -302,17 +295,20 @@ private extension ServicesPageView {
         let port = matched?.listeningSockets.first?.port ?? svc.expectedPorts.first
         let memBytes = matched?.totalFootprintBytes ?? 0
         HStack(spacing: 5) {
-            Text(svc.mode == .launchd ? "Launchd" : "Mode A")
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(isRunning ? LoftPalette.detail : LoftPalette.muted)
+            MicroBadge(
+                text: svc.mode == .launchd ? "Launchd" : "Mode A",
+                tint: isRunning ? LoftPalette.detail : LoftPalette.muted
+            )
             if let port {
-                Text(verbatim: ":\(port)")
-                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                    .foregroundStyle(isRunning ? LoftPalette.accent : LoftPalette.muted)
+                MicroBadge(
+                    text: ":\(port)",
+                    tint: isRunning ? LoftPalette.accent : LoftPalette.muted,
+                    monospaced: true
+                )
             }
             if memBytes > 0 {
                 Text(CLIJSON.formatBytes(memBytes))
-                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                    .font(.system(size: 10, weight: .medium).monospacedDigit())
                     .foregroundStyle(LoftPalette.detail)
             }
         }

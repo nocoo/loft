@@ -54,7 +54,7 @@ struct ProcessGroupRowView: View {
         let meta = viewModel.hexlyMetadata(for: group)
         return HStack(alignment: .center, spacing: 7) {
             HStack(alignment: .center, spacing: 7) {
-                GroupIconView(descriptor: viewModel.resolvedLogo(for: group), size: 24)
+                GroupIconView(descriptor: viewModel.resolvedLogo(for: group), size: 24, infoMetadata: meta)
                 VStack(alignment: .leading, spacing: 2) {
                     LoftFlowLayout(horizontalSpacing: 5, verticalSpacing: 2) {
                         Text(group.title)
@@ -62,14 +62,6 @@ struct ProcessGroupRowView: View {
                             .fixedSize(horizontal: false, vertical: true)
                         serviceModeBadge
                         originBadge
-                    }
-                    if let desc = meta?.identity.preferredDescription {
-                        Text(desc)
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(LoftPalette.detail)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .help(desc)
                     }
                     subtitleStrip
                 }
@@ -344,13 +336,7 @@ private extension ProcessGroupRowView {
         if group.serviceDefinition == nil,
            let origin = group.trees.first?.origin,
            origin.kind != .unknown {
-            Text(origin.label)
-                .font(.system(size: 9.5, weight: .medium))
-                .foregroundStyle(LoftPalette.detail)
-                .fixedSize(horizontal: true, vertical: false)
-                .padding(.horizontal, 5)
-                .padding(.vertical, 1)
-                .background(LoftPalette.inset.opacity(0.76), in: Capsule())
+            MicroBadge(text: origin.label)
         }
     }
 
@@ -400,14 +386,10 @@ private extension ProcessGroupRowView {
     @ViewBuilder
     func inlinePorts(limit: Int) -> some View {
         ForEach(group.listeningSockets.prefix(limit), id: \.port) { sock in
-            Text(verbatim: sock.isLoopbackOnly ? ":\(sock.port)" : "*:\(sock.port)")
-                .font(.system(size: 10, weight: .medium, design: .monospaced))
-                .foregroundStyle(LoftPalette.detail)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .padding(.horizontal, 5)
-                .padding(.vertical, 1)
-                .background(LoftPalette.inset.opacity(0.75), in: Capsule())
+            MicroBadge(
+                text: sock.isLoopbackOnly ? ":\(sock.port)" : "*:\(sock.port)",
+                monospaced: true
+            )
         }
         if group.listeningSockets.count > limit {
             Text(verbatim: "+\(group.listeningSockets.count - limit)")

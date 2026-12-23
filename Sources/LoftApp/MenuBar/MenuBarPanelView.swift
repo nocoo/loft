@@ -253,7 +253,7 @@ struct MenuBarPanelView: View {
                 ) { viewModel.toggleSort(by: .cpuDesc) }
                     .frame(width: LoftPalette.cpuColWidth, alignment: .trailing)
             }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 8)
             .padding(.vertical, 5)
             Divider()
             tableContent(items: items)

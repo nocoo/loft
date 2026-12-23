@@ -114,19 +114,39 @@ struct StatusPill: View {
                     .font(.system(size: 9.5, weight: .semibold))
             }
             Text(text)
-                .font(.system(size: 10.5, weight: .semibold))
+                .font(.system(size: 10, weight: .semibold))
                 .monospacedDigit()
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
         }
         .foregroundStyle(tint)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 2.5)
         .background(tint.opacity(0.13), in: Capsule())
         .overlay {
             Capsule().strokeBorder(tint.opacity(0.24), lineWidth: 0.6)
         }
         .fixedSize(horizontal: true, vertical: false)
+    }
+}
+
+struct MicroBadge: View {
+    let text: String
+    var tint: Color = LoftPalette.detail
+    var monospaced = false
+
+    var body: some View {
+        Text(verbatim: text)
+            .font(.system(size: 10, weight: .medium, design: monospaced ? .monospaced : .default))
+            .foregroundStyle(tint)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2.5)
+            .background(LoftPalette.inset.opacity(0.76), in: Capsule())
+            .overlay {
+                Capsule().strokeBorder(LoftPalette.edge, lineWidth: 0.5)
+            }
     }
 }
 
@@ -185,8 +205,21 @@ struct ServiceStatusStyle {
 struct GroupIconView: View {
     let descriptor: LogoDescriptor
     var size: CGFloat = 28
+    var infoMetadata: HexlyProjectMetadata?
+
+    @State private var showingInfo = false
 
     var body: some View {
+        iconContent
+            .overlay(alignment: .bottomTrailing) {
+                if let meta = infoMetadata, hasHoverContent(meta) {
+                    infoBadge(meta)
+                }
+            }
+    }
+
+    @ViewBuilder
+    private var iconContent: some View {
         let radius = size * 0.25
         switch descriptor {
         case .customFile, .projectAsset, .appBundle:
@@ -215,6 +248,51 @@ struct GroupIconView: View {
             }
             .frame(width: size, height: size)
         }
+    }
+
+    private func hasHoverContent(_ meta: HexlyProjectMetadata) -> Bool {
+        meta.identity.preferredDescription != nil || !(meta.identity.category ?? "").isEmpty
+    }
+
+    private func infoBadge(_ meta: HexlyProjectMetadata) -> some View {
+        let badgeSide: CGFloat = size >= 36 ? 14 : 12
+        return Image(systemName: "info.circle.fill")
+            .font(.system(size: badgeSide, weight: .semibold))
+            .symbolRenderingMode(.palette)
+            .foregroundStyle(LoftPalette.accent, LoftPalette.surface)
+            .background(Circle().fill(LoftPalette.surface))
+            .overlay { Circle().strokeBorder(LoftPalette.edge, lineWidth: 0.5) }
+            .offset(x: 3, y: 3)
+            .onHover { hovering in
+                showingInfo = hovering
+            }
+            .popover(isPresented: $showingInfo, arrowEdge: .trailing) {
+                infoPopoverContent(meta)
+            }
+            .help(meta.identity.preferredDescription ?? meta.identity.id)
+    }
+
+    private func infoPopoverContent(_ meta: HexlyProjectMetadata) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text(meta.identity.title)
+                    .font(.system(size: 12.5, weight: .semibold))
+                if let category = meta.identity.category, !category.isEmpty {
+                    StatusPill(text: category, tint: LoftPalette.sapphire)
+                }
+            }
+            if let desc = meta.identity.preferredDescription {
+                Text(desc)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(LoftPalette.detail)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text(verbatim: meta.identity.id)
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundStyle(LoftPalette.muted)
+        }
+        .padding(10)
+        .frame(maxWidth: 260, alignment: .leading)
     }
 
     private func badgeStyle(for kind: RuntimeKind) -> (symbol: String, tint: Color) {
