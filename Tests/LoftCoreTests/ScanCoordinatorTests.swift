@@ -67,7 +67,8 @@ final class ScanCoordinatorTests: XCTestCase {
         let exec = StubLaunchctlExecutor()
         exec.responses[["list"]] = .success(CommandOutput(
             exitCode: 0,
-            stdout: "PID\tStatus\tLabel\n4321\t0\tai.hexly.demo\n555\t0\tapplication.com.apple.Safari\n",
+            stdout: "PID\tStatus\tLabel\n4321\t0\tai.hexly.demo\n"
+                + "555\t0\tapplication.com.apple.Safari\n666\t0\tcom.apple.Finder\n",
             stderr: ""
         ))
         exec.responses[["print", "gui/501/ai.hexly.demo"]] = .success(CommandOutput(
@@ -82,7 +83,9 @@ final class ScanCoordinatorTests: XCTestCase {
         XCTAssertEqual(snap.jobsByPID[4321]?.label, "ai.hexly.demo")
         XCTAssertEqual(snap.jobsByPID[4321]?.hasKeepAlive, true)
         XCTAssertEqual(snap.jobsByPID[555]?.isApplicationGUI, true)
+        XCTAssertEqual(snap.jobsByPID[666]?.label, "com.apple.Finder")
         XCTAssertFalse(exec.recordedArgs.contains(["print", "gui/501/application.com.apple.Safari"]))
+        XCTAssertFalse(exec.recordedArgs.contains(["print", "gui/501/com.apple.Finder"]))
 
         exec.responses[["list"]] = .failure(LoftError(code: .runtimeError, message: "launchctl fail"))
         let fallback = inspector.refresh(queryPrintForRunning: false)

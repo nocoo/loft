@@ -60,13 +60,13 @@ final class EmbeddedSkillTests: XCTestCase {
     }
 
     func testServiceLifecycleCommandJSONSchemasMatchContracts() async throws {
-        let env = try makeSkillTestEnv()
-        defer { cleanupPidAndTmp(id: "s1", ctx: env.ctx, tmp: env.tmp) }
+        let env = try makeLifecycleSkillTestEnv()
+        defer { try? FileManager.default.removeItem(at: env.tmp) }
         let (tmp, ctx, defs) = (env.tmp, env.ctx, env.defs)
         try await assertMatches(
             args: [
                 "add", "--id", "s1", "--cwd", tmp.path, "--json",
-                "--", "/usr/bin/python3", "-c", "import time; time.sleep(15)"
+                "--", "/opt/homebrew/bin/bun", "run", "dev"
             ],
             defName: "ServiceDefinition",
             defs: defs,
@@ -108,12 +108,31 @@ final class EmbeddedSkillTests: XCTestCase {
             userLaunchAgentsDir: tmp.appendingPathComponent("la"),
             isCustomProfile: true
         )
+        let defs = try loadOutputSchemaDefs()
+        return SkillTestEnv(tmp: tmp, ctx: CLIRuntimeContext.live(paths: paths), defs: defs)
+    }
+
+    private func makeLifecycleSkillTestEnv() throws -> SkillTestEnv {
+        let tmp = URL(fileURLWithPath: "/tmp/loft-sc-\(UUID().uuidString.prefix(6))")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        let paths = ConfigPaths(
+            configDir: tmp.appendingPathComponent("cfg"),
+            logDir: tmp.appendingPathComponent("logs"),
+            globalLaunchdLockDir: tmp.appendingPathComponent("gl"),
+            userLaunchAgentsDir: tmp.appendingPathComponent("la"),
+            isCustomProfile: true
+        )
+        let defs = try loadOutputSchemaDefs()
+        let ctx = SkillLifecycleHarness(uid: getuid()).makeContext(paths: paths)
+        return SkillTestEnv(tmp: tmp, ctx: ctx, defs: defs)
+    }
+
+    private func loadOutputSchemaDefs() throws -> [String: Any] {
         let rawOutput = try XCTUnwrap(EmbeddedSkill.jsonSchema(for: "output"))
         let schemaObj = try XCTUnwrap(
             try JSONSerialization.jsonObject(with: Data(rawOutput.utf8)) as? [String: Any]
         )
-        let defs = try XCTUnwrap(schemaObj["$defs"] as? [String: Any])
-        return SkillTestEnv(tmp: tmp, ctx: CLIRuntimeContext.live(paths: paths), defs: defs)
+        return try XCTUnwrap(schemaObj["$defs"] as? [String: Any])
     }
 
     private func cleanupPidAndTmp(id: String, ctx: CLIRuntimeContext, tmp: URL) {
@@ -194,5 +213,132 @@ final class EmbeddedSkillTests: XCTestCase {
         case "integer", "number": return val is NSNumber
         default: return true
         }
+    }
+}
+
+private final class SkillLifecycleHarness:
+    ProcessSnapshotProvider,
+    LaunchctlExecuting,
+    SocketRPCClient,
+    ProcessSignaling,
+    ProcessIdentityChecking,
+    ProcessSpawning,
+    ShellPathResolving,
+    CaddyTransport,
+    @unchecked Sendable {
+    private let uid: UInt32
+    private let lock = NSLock()
+    private var nextPID: Int32 = 6200
+    private var running: [Int32: RawProcessInfo] = [:]
+
+    init(uid: UInt32) {
+        self.uid = uid
+    }
+
+    func makeContext(paths: ConfigPaths) -> CLIRuntimeContext {
+        let clock = SystemClock()
+        let launchd = LaunchdInspector(executor: self, launchAgentsDir: paths.userLaunchAgentsDir)
+        let caddy = CaddyClient(transport: self)
+        let coordinator = ScanCoordinator(
+            processScanner: self, launchdInspector: launchd, caddyClient: caddy, clock: clock
+        )
+        let terminator = SafeTerminator(
+            paths: paths,
+            signaler: self,
+            identityChecker: self,
+            clock: clock,
+            currentUID: uid,
+            selfPID: 99999
+        )
+        let runner = ManagedProcessRunner(
+            paths: paths, spawner: self, pathResolver: self, identityChecker: self, clock: clock
+        )
+        let launchAgent = LaunchAgentManager(
+            paths: paths, executor: self, pathResolver: self, terminator: terminator, runner: runner
+        )
+        return CLIRuntimeContext(
+            paths: paths,
+            configStore: ConfigStore(paths: paths),
+            serviceStore: ServiceStore(paths: paths),
+            scanCoordinator: coordinator,
+            launchdInspector: launchd,
+            terminator: terminator,
+            runner: runner,
+            launchAgentManager: launchAgent,
+            caddyClient: caddy,
+            socketClient: self,
+            pathResolver: self,
+            clock: clock
+        )
+    }
+
+    func scan(includeDetailsForNonListeners: Set<Int32>, boundaryHints: ProcessBoundaryHints) -> ProcessScanResult {
+        lock.lock()
+        let procs = Array(running.values)
+        lock.unlock()
+        return ProcessScanResult(processes: procs, coverage: ScanCoverage(), capturedAtMonoNs: 500)
+    }
+
+    func run(arguments: [String], timeoutSec: TimeInterval) -> Result<CommandOutput, LoftError> {
+        if arguments == ["list"] {
+            return .success(CommandOutput(exitCode: 0, stdout: "PID\tStatus\tLabel\n", stderr: ""))
+        }
+        return .success(CommandOutput(exitCode: 0, stdout: "", stderr: ""))
+    }
+
+    func ping() async -> Bool { false }
+
+    func send(request: ControlRequest, isMutation: Bool, gracefulTimeoutSec: Int) async throws -> ControlResponse {
+        ControlResponse(requestId: request.requestId, ok: true, status: .completed)
+    }
+
+    func sendSignal(_ signal: Int32, to pid: Int32) -> Int32 {
+        lock.lock()
+        let removed = running.removeValue(forKey: pid)
+        lock.unlock()
+        return removed == nil ? ESRCH : 0
+    }
+
+    func liveIdentity(pid: Int32) -> LiveProcessIdentity? {
+        lock.lock()
+        let proc = running[pid]
+        lock.unlock()
+        guard let proc else { return nil }
+        return LiveProcessIdentity(
+            pid: proc.pid,
+            startTimeEpochUs: proc.startTimeEpochUs,
+            uid: proc.uid,
+            executablePath: proc.executablePath
+        )
+    }
+
+    func activePortOwners(ports: Set<Int>) -> [Int: Set<Int32>] { [:] }
+
+    func spawn(request: SpawnRequest) throws -> Int32 {
+        lock.lock()
+        defer { lock.unlock() }
+        let pid = nextPID
+        nextPID += 1
+        let startUs = Int64(pid) * 1000
+        running[pid] = RawProcessInfo(
+            pid: pid,
+            ppid: 1,
+            pgid: pid,
+            uid: uid,
+            comm: "bun",
+            startTimeEpochUs: startUs,
+            executablePath: request.executablePath,
+            arguments: request.arguments,
+            cwd: request.cwd
+        )
+        return pid
+    }
+
+    func effectivePath(override: String?) -> String { "/opt/homebrew/bin:/usr/bin" }
+
+    func resolveExecutable(_ command: String, path: String, cwd: String?) -> String? { command }
+
+    func get(url: URL, timeoutSec: TimeInterval) async throws -> Data {
+        Data(#"{"s0":{"listen":[":443"],"tls_connection_policies":[{}],"routes":[]}}"#.utf8)
     }
 }
