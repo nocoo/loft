@@ -78,12 +78,15 @@ final class EmbeddedSkillTests: XCTestCase {
             defs: defs,
             ctx: ctx
         )
+        // Allow macOS /usr/bin/python3 shim to finish exec before restart inspects the tree.
+        try await Task.sleep(nanoseconds: 300_000_000)
         try await assertMatches(
             args: ["restart", "s1", "--json"],
             anyOfDefs: ["RuntimePidState", "RestartLaunchdResult"],
             defs: defs,
             ctx: ctx
         )
+        try await Task.sleep(nanoseconds: 300_000_000)
         try await assertMatches(
             args: ["stop", "id:s1", "--json"],
             anyOfDefs: ["StopPIDsResult", "StopLaunchdResult", "DryRunPlan"],
