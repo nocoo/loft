@@ -230,7 +230,7 @@ public final class LoftViewModel {
 
     public func shouldNotify(alert: AlertItem, now: Date) -> Bool {
         guard config.alerts.desktopNotifications else { return false }
-        guard alert.severity == .critical || alert.type == .sustainedHighCPU || alert.type == .portConflict else {
+        guard alert.severity == .critical || alert.type == .sustainedHighCPU else {
             return false
         }
         let key = "\(alert.targetKey)::\(alert.type.rawValue)"

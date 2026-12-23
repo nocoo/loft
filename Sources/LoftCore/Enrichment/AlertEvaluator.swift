@@ -80,9 +80,6 @@ public final class AlertEvaluator: @unchecked Sendable {
         var activeTreeKeys = Set<String>()
 
         for group in groups {
-            if let conflict = Self.portConflictAlert(for: group) {
-                alerts.append(conflict)
-            }
             for tree in group.trees {
                 activeTreeKeys.insert(tree.id)
                 alerts.append(contentsOf: evaluateOnlineTree(
@@ -301,9 +298,6 @@ extension AlertEvaluator {
         var alerts: [AlertItem] = []
 
         for group in groups {
-            if let conflict = portConflictAlert(for: group) {
-                alerts.append(conflict)
-            }
             for tree in group.trees {
                 alerts.append(contentsOf: evaluateColdTree(
                     tree: tree,
@@ -325,24 +319,6 @@ extension AlertEvaluator {
             ))
         }
         return alerts
-    }
-
-    private static func portConflictAlert(for group: ServiceGroup) -> AlertItem? {
-        guard group.section == .services,
-              group.serviceState == .portConflict,
-              let svc = group.serviceDefinition else {
-            return nil
-        }
-        let portsStr = svc.expectedPorts.map(String.init).joined(separator: ", ")
-        return AlertItem(
-            type: .portConflict,
-            severity: .critical,
-            status: .active,
-            targetKey: "service:\(svc.id)",
-            title: group.title,
-            message: "Port conflict on expected port(s) \(portsStr)",
-            groupID: group.id
-        )
     }
 
     private static func evaluateColdTree(
