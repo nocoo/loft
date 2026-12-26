@@ -113,7 +113,7 @@ public struct LaunchAgentManager: Sendable {
         let target = "\(domain)/\(label)"
         return try withServiceAndLaunchdLock(serviceId: service.id, label: label) {
             let job = snapshot.jobsByLabel[label]
-            let isLoaded = job?.isLoaded == true
+            let isLoaded = snapshot.isLoaded(label: label)
             if isLoaded && job?.pid != nil { return }
             if !isLoaded {
                 try runLaunchctl(["bootstrap", domain, plistPath], failurePrefix: "launchctl bootstrap")

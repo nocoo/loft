@@ -50,22 +50,29 @@ public struct LaunchdSnapshot: Sendable, Equatable {
     public let availability: LaunchdAvailability
     public let jobsByPID: [Int32: LaunchdJobInfo]
     public let jobsByLabel: [String: LaunchdJobInfo]
+    public let unloadedSystemLabels: Set<String>
     public let updatedAt: Date
 
     public init(
         availability: LaunchdAvailability,
         jobsByPID: [Int32: LaunchdJobInfo],
         jobsByLabel: [String: LaunchdJobInfo],
+        unloadedSystemLabels: Set<String> = [],
         updatedAt: Date = Date()
     ) {
         self.availability = availability
         self.jobsByPID = jobsByPID
         self.jobsByLabel = jobsByLabel
+        self.unloadedSystemLabels = unloadedSystemLabels
         self.updatedAt = updatedAt
     }
 
     public func isLoaded(label: String) -> Bool {
-        jobsByLabel[label]?.isLoaded == true
+        jobsByLabel[label]?.isLoaded == true || unloadedSystemLabels.contains(label)
+    }
+
+    public func hasKnownLabel(_ label: String) -> Bool {
+        jobsByLabel[label] != nil || unloadedSystemLabels.contains(label)
     }
 }
 
@@ -154,13 +161,22 @@ public final class LaunchdInspector: @unchecked Sendable {
         public let hasRunAtLoad: Bool
     }
 
+    private struct PlistFileStamp: Equatable {
+        let inode: UInt64
+        let mtimeSec: Int64
+        let mtimeNsec: Int64
+        let ctimeSec: Int64
+        let ctimeNsec: Int64
+        let size: Int64
+    }
+
     private let executor: any LaunchctlExecuting
     private let launchAgentsDir: URL
     private let uid: UInt32
     private let cacheLock = NSLock()
-    private var cachedDirMtimeSec: Int64?
-    private var cachedDirMtimeNsec: Int64?
-    private var cachedPlistJobs: [String: LaunchdJobInfo] = [:]
+    private var cachedDirStamp: PlistFileStamp?
+    private var cachedPlistPaths: [String] = []
+    private var cachedPlistEntries: [String: (stamp: PlistFileStamp, info: LaunchdJobInfo)] = [:]
     private var printPropsCache: [PrintCacheKey: PrintProperties] = [:]
 
     private struct PrintCacheKey: Hashable {
@@ -178,9 +194,9 @@ public final class LaunchdInspector: @unchecked Sendable {
         self.uid = uid
     }
 
-    public func refresh(queryPrintForRunning: Bool = true) -> LaunchdSnapshot {
+    public func refresh(queryPrintForRunning: Bool = true, bypassPlistCache: Bool = false) -> LaunchdSnapshot {
         autoreleasepool {
-            refreshSnapshot(queryPrintForRunning: queryPrintForRunning)
+            refreshSnapshot(queryPrintForRunning: queryPrintForRunning, bypassPlistCache: bypassPlistCache)
         }
     }
 
@@ -197,8 +213,8 @@ public final class LaunchdInspector: @unchecked Sendable {
         return !existing.hasKeepAlive && !existing.hasRunAtLoad
     }
 
-    private func refreshSnapshot(queryPrintForRunning: Bool) -> LaunchdSnapshot {
-        let plistJobs = scanPlistFilesCached()
+    private func refreshSnapshot(queryPrintForRunning: Bool, bypassPlistCache: Bool) -> LaunchdSnapshot {
+        let plistJobs = scanPlistFilesCached(bypassCache: bypassPlistCache)
         guard case let .success(listResult) = executor.run(arguments: ["list"], timeoutSec: 2.0),
               listResult.exitCode == 0 else {
             return LaunchdSnapshot(availability: .unavailable, jobsByPID: [:], jobsByLabel: plistJobs)
@@ -210,10 +226,12 @@ public final class LaunchdInspector: @unchecked Sendable {
             : [:]
         var byPID: [Int32: LaunchdJobInfo] = [:]
         var byLabel = plistJobs
+        var unloadedSystemLabels = Set<String>()
 
         for row in rows {
             let existing = byLabel[row.label]
             if row.pid == nil && existing == nil && Self.isSystemLabel(row.label) {
+                unloadedSystemLabels.insert(row.label)
                 continue
             }
             let fetched = row.pid.flatMap { fetchedProps[PrintCacheKey(label: row.label, pid: $0)] }
@@ -237,7 +255,12 @@ public final class LaunchdInspector: @unchecked Sendable {
                 byPID[pid] = merged
             }
         }
-        return LaunchdSnapshot(availability: .available, jobsByPID: byPID, jobsByLabel: byLabel)
+        return LaunchdSnapshot(
+            availability: .available,
+            jobsByPID: byPID,
+            jobsByLabel: byLabel,
+            unloadedSystemLabels: unloadedSystemLabels
+        )
     }
 
     private final class PrintResultsBox: @unchecked Sendable {
@@ -361,48 +384,97 @@ public final class LaunchdInspector: @unchecked Sendable {
         )
     }
 
-    private func scanPlistFilesCached() -> [String: LaunchdJobInfo] {
+    private static func statStamp(atPath path: String) -> PlistFileStamp? {
         var st = stat()
-        guard stat(launchAgentsDir.path, &st) == 0 else {
-            cacheLock.lock()
-            cachedDirMtimeSec = nil
-            cachedDirMtimeNsec = nil
-            cachedPlistJobs = [:]
-            cacheLock.unlock()
-            return [:]
-        }
-        let sec = Int64(st.st_mtimespec.tv_sec)
-        let nsec = Int64(st.st_mtimespec.tv_nsec)
-        cacheLock.lock()
-        if cachedDirMtimeSec == sec && cachedDirMtimeNsec == nsec {
-            let hit = cachedPlistJobs
-            cacheLock.unlock()
-            return hit
-        }
-        cacheLock.unlock()
-
-        let scanned = scanPlistFiles()
-        cacheLock.lock()
-        cachedDirMtimeSec = sec
-        cachedDirMtimeNsec = nsec
-        cachedPlistJobs = scanned
-        cacheLock.unlock()
-        return scanned
+        guard stat(path, &st) == 0 else { return nil }
+        return PlistFileStamp(
+            inode: st.st_ino,
+            mtimeSec: Int64(st.st_mtimespec.tv_sec),
+            mtimeNsec: Int64(st.st_mtimespec.tv_nsec),
+            ctimeSec: Int64(st.st_ctimespec.tv_sec),
+            ctimeNsec: Int64(st.st_ctimespec.tv_nsec),
+            size: Int64(st.st_size)
+        )
     }
 
-    private func scanPlistFiles() -> [String: LaunchdJobInfo] {
-        guard let files = try? FileManager.default.contentsOfDirectory(
-            at: launchAgentsDir, includingPropertiesForKeys: nil
-        ) else {
+    private func scanPlistFilesCached(bypassCache: Bool) -> [String: LaunchdJobInfo] {
+        guard let dirStamp = Self.statStamp(atPath: launchAgentsDir.path) else {
+            cacheLock.lock()
+            cachedDirStamp = nil
+            cachedPlistPaths = []
+            cachedPlistEntries = [:]
+            cacheLock.unlock()
             return [:]
         }
+        let plistPaths = resolvePlistPaths(dirStamp: dirStamp, bypassCache: bypassCache)
         var map: [String: LaunchdJobInfo] = [:]
-        for file in files where file.pathExtension == "plist" {
-            if let data = try? Data(contentsOf: file),
-               let info = Self.parsePlistData(data, path: file.path) {
+        map.reserveCapacity(plistPaths.count)
+        for path in plistPaths {
+            if let info = loadCachedPlist(atPath: path, bypassCache: bypassCache) {
                 map[info.label] = info
             }
         }
         return map
+    }
+
+    private func resolvePlistPaths(dirStamp: PlistFileStamp, bypassCache: Bool) -> [String] {
+        cacheLock.lock()
+        if !bypassCache, cachedDirStamp == dirStamp {
+            let paths = cachedPlistPaths
+            cacheLock.unlock()
+            return paths
+        }
+        cacheLock.unlock()
+
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: launchAgentsDir, includingPropertiesForKeys: nil
+        ) else {
+            cacheLock.lock()
+            cachedDirStamp = nil
+            cachedPlistPaths = []
+            cacheLock.unlock()
+            return []
+        }
+        let paths = files.filter { $0.pathExtension == "plist" }.map(\.path)
+        let activeSet = Set(paths)
+        cacheLock.lock()
+        cachedDirStamp = dirStamp
+        cachedPlistPaths = paths
+        cachedPlistEntries = cachedPlistEntries.filter { activeSet.contains($0.key) }
+        cacheLock.unlock()
+        return paths
+    }
+
+    private func loadCachedPlist(atPath path: String, bypassCache: Bool) -> LaunchdJobInfo? {
+        guard let beforeStamp = Self.statStamp(atPath: path) else {
+            cacheLock.lock()
+            cachedPlistEntries.removeValue(forKey: path)
+            cacheLock.unlock()
+            return nil
+        }
+        if !bypassCache {
+            cacheLock.lock()
+            if let cached = cachedPlistEntries[path], cached.stamp == beforeStamp {
+                cacheLock.unlock()
+                return cached.info
+            }
+            cacheLock.unlock()
+        }
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+              let info = Self.parsePlistData(data, path: path) else {
+            cacheLock.lock()
+            cachedPlistEntries.removeValue(forKey: path)
+            cacheLock.unlock()
+            return nil
+        }
+        let afterStamp = Self.statStamp(atPath: path)
+        cacheLock.lock()
+        if afterStamp == beforeStamp {
+            cachedPlistEntries[path] = (beforeStamp, info)
+        } else {
+            cachedPlistEntries.removeValue(forKey: path)
+        }
+        cacheLock.unlock()
+        return info
     }
 }

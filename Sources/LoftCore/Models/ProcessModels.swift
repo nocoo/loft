@@ -296,6 +296,22 @@ public struct MachTimebase: Sendable, Equatable {
     }
 }
 
+public enum ProcessTreeLimits {
+    public static let maxAncestorDepth = 32
+}
+
+public enum CaddyProcessMatcher {
+    public static func isCaddy(executablePath: String?, comm: String) -> Bool {
+        if let exe = executablePath {
+            let base = PathString.lastComponent(exe)
+            if !base.isEmpty {
+                return base.caseInsensitiveCompare("caddy") == .orderedSame
+            }
+        }
+        return comm.caseInsensitiveCompare("caddy") == .orderedSame
+    }
+}
+
 public protocol ProcessSnapshotProvider: Sendable {
     func scan(
         includeDetailsForNonListeners: Set<Int32>,
@@ -308,11 +324,11 @@ public extension ProcessSnapshotProvider {
     func scanCaddyListeningPorts() -> Set<Int> {
         let raw = scan(includeDetailsForNonListeners: [], boundaryHints: ProcessBoundaryHints())
         var ports = Set<Int>()
-        for proc in raw.processes {
-            let name = proc.executablePath.map(PathString.lastComponent)?.lowercased() ?? proc.comm.lowercased()
-            if name == "caddy" {
-                ports.formUnion(proc.listeningSockets.map(\.port))
-            }
+        for proc in raw.processes where CaddyProcessMatcher.isCaddy(
+            executablePath: proc.executablePath,
+            comm: proc.comm
+        ) {
+            ports.formUnion(proc.listeningSockets.map(\.port))
         }
         return ports
     }

@@ -219,7 +219,10 @@ public struct SafeTerminator: Sendable {
             if node.role == .nonGuiLaunchdJobRoot {
                 throw LoftError(code: .targetProtected, message: "PID \(node.pid) is managed by LaunchAgent.")
             }
-            if let exe = node.executablePath, Self.systemBinaryPrefixes.contains(where: { exe.hasPrefix($0) }) {
+            guard let exe = node.executablePath, !exe.isEmpty else {
+                throw LoftError(code: .targetProtected, message: "PID \(node.pid) has unverified executable path.")
+            }
+            if Self.systemBinaryPrefixes.contains(where: { exe.hasPrefix($0) }) {
                 throw LoftError(code: .targetProtected, message: "PID \(node.pid) runs a protected system binary.")
             }
         }
@@ -246,7 +249,9 @@ public struct SafeTerminator: Sendable {
     private func matchesLiveIdentity(_ target: LockedTargetNode) -> Bool {
         guard let live = identityChecker.liveIdentity(pid: target.pid) else { return false }
         guard live.startTimeEpochUs == target.startTimeEpochUs, live.uid == target.uid else { return false }
-        if let expectedExe = target.executablePath, live.executablePath != expectedExe {
+        if let expectedExe = target.executablePath {
+            guard live.executablePath == expectedExe else { return false }
+        } else if live.executablePath != nil {
             return false
         }
         return true

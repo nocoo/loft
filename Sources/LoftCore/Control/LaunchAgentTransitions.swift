@@ -38,7 +38,7 @@ struct PlistDisposition {
 extension LaunchAgentManager {
     func validatePromoteCollisions(label: String, plistURL: URL, snapshot: LaunchdSnapshot) throws {
         try ensureLaunchdAvailable(snapshot)
-        if snapshot.jobsByLabel[label] != nil || FileManager.default.fileExists(atPath: plistURL.path) {
+        if snapshot.hasKnownLabel(label) || FileManager.default.fileExists(atPath: plistURL.path) {
             throw LoftError(
                 code: .labelConflict,
                 message: "LaunchAgent label or plist already exists: '\(label)' (\(plistURL.path))."

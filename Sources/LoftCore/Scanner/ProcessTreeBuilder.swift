@@ -27,7 +27,8 @@ public struct ProcessTreeBuilder: Sendable {
         launchdSnapshot: LaunchdSnapshot,
         services: [ServiceDefinition],
         pidStates: [String: RuntimePidState],
-        caddyRoutes: [CaddyRoute]
+        caddyRoutes: [CaddyRoute],
+        includeUnregisteredSystemLaunchd: Bool = true
     ) -> [ServiceGroup] {
         let context = BuildContext(
             processes: processes,
@@ -38,7 +39,8 @@ public struct ProcessTreeBuilder: Sendable {
             config: config,
             currentUID: currentUID,
             selfPID: selfPID,
-            homeDirectory: homeDirectory
+            homeDirectory: homeDirectory,
+            includeUnregisteredSystemLaunchd: includeUnregisteredSystemLaunchd
         )
         return context.buildGroups()
     }
@@ -71,6 +73,7 @@ struct BuildContext {
     let currentUID: UInt32
     let selfPID: Int32
     let homeDirectory: String
+    let includeUnregisteredSystemLaunchd: Bool
 
     init(
         processes: [RawProcessInfo],
@@ -81,7 +84,8 @@ struct BuildContext {
         config: LoftConfig,
         currentUID: UInt32,
         selfPID: Int32,
-        homeDirectory: String
+        homeDirectory: String,
+        includeUnregisteredSystemLaunchd: Bool = true
     ) {
         var pidMap: [Int32: RawProcessInfo] = [:]
         pidMap.reserveCapacity(processes.count)
@@ -100,6 +104,7 @@ struct BuildContext {
         self.currentUID = currentUID
         self.selfPID = selfPID
         self.homeDirectory = homeDirectory
+        self.includeUnregisteredSystemLaunchd = includeUnregisteredSystemLaunchd
         self.caddyRoutesByPort = Self.indexLocalCaddyRoutes(caddyRoutes)
         let managedMap = Self.resolveManagedRoots(pidStates: pidStates, pidMap: pidMap, services: services)
         self.managedServiceByRootPID = managedMap
@@ -129,7 +134,9 @@ struct BuildContext {
         triggerPIDs.formUnion(managedServiceByRootPID.keys)
         for (pid, job) in launchdSnapshot.jobsByPID where !job.isApplicationGUI && byPID[pid] != nil {
             if roles[pid] == .launcherHost { continue }
-            if LaunchdInspector.isSystemLabel(job.label) && !registeredLaunchdLabels.contains(job.label) {
+            if !includeUnregisteredSystemLaunchd
+                && LaunchdInspector.isSystemLabel(job.label)
+                && !registeredLaunchdLabels.contains(job.label) {
                 continue
             }
             triggerPIDs.insert(pid)
@@ -163,7 +170,7 @@ struct BuildContext {
         var visited = Set<Int32>()
         var unverified = false
 
-        while cur > 1, !visited.contains(cur), let proc = byPID[cur], chain.count < 32 {
+        while cur > 1, !visited.contains(cur), let proc = byPID[cur], chain.count < ProcessTreeLimits.maxAncestorDepth {
             if !chain.isEmpty, roles[cur] == .selfSupervisor {
                 break
             }
@@ -212,7 +219,7 @@ struct BuildContext {
         var depth = 0
         var cur = pid
         var seen = Set<Int32>()
-        while cur > 1, !seen.contains(cur), let proc = byPID[cur], depth < 32 {
+        while cur > 1, !seen.contains(cur), let proc = byPID[cur], depth < ProcessTreeLimits.maxAncestorDepth {
             seen.insert(cur)
             cur = proc.ppid
             depth += 1

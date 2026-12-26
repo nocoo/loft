@@ -15,8 +15,9 @@ public final class DarwinProcessScanner: ProcessSnapshotProvider, @unchecked Sen
         var ports = Set<Int>()
         for pid in pids where pid > 0 {
             guard let bsd = readBSDInfo(pid: pid) else { continue }
+            let exe = readExecutablePath(pid: pid)
             let comm = Self.extractCString(from: bsd.pbi_comm)
-            guard comm.caseInsensitiveCompare("caddy") == .orderedSame else { continue }
+            guard CaddyProcessMatcher.isCaddy(executablePath: exe, comm: comm) else { continue }
             scanSocketsForSinglePID(pid, into: &out, fdScratch: &scratch.fdInfos)
             if let sockets = out.socketsByPID[pid] {
                 ports.formUnion(sockets.map(\.port))
@@ -75,6 +76,7 @@ public final class DarwinProcessScanner: ProcessSnapshotProvider, @unchecked Sen
 
         var idx = MemoryLayout<Int32>.size
         while idx < bytes.count && bytes[idx] != 0 { idx += 1 }
+        guard idx < bytes.count else { return [] }
         while idx < bytes.count && bytes[idx] == 0 { idx += 1 }
 
         var args: [String] = []
@@ -82,8 +84,9 @@ public final class DarwinProcessScanner: ProcessSnapshotProvider, @unchecked Sen
         while args.count < Int(argc) && idx < bytes.count {
             let start = idx
             while idx < bytes.count && bytes[idx] != 0 { idx += 1 }
+            guard idx < bytes.count else { return [] }
             let slice = UnsafeRawBufferPointer(rebasing: bytes[start..<idx])
-            guard let text = String(bytes: slice, encoding: .utf8) else { break }
+            guard let text = String(bytes: slice, encoding: .utf8) else { return [] }
             args.append(text)
             idx += 1
         }
@@ -136,7 +139,7 @@ public final class DarwinProcessScanner: ProcessSnapshotProvider, @unchecked Sen
         )
     }
 
-    private static func extractCString<T>(from tuple: T) -> String {
+    static func extractCString<T>(from tuple: T) -> String {
         withUnsafeBytes(of: tuple) { raw in
             var len = 0
             while len < raw.count && raw[len] != 0 { len += 1 }
@@ -153,8 +156,9 @@ private extension DarwinProcessScanner {
     }
 
     struct TargetCohort {
-        let detailedPIDs: Set<Int32>
-        let pathOnlyPIDs: Set<Int32>
+        var detailedPIDs: Set<Int32>
+        var pathOnlyPIDs: Set<Int32> = []
+        var prefetchedPaths: [Int32: String] = [:]
     }
 
     func buildRawProcesses(
@@ -172,9 +176,15 @@ private extension DarwinProcessScanner {
             let startUs = Int64(bsd.pbi_start_tvsec) * 1_000_000 + Int64(bsd.pbi_start_tvusec)
             let comm = Self.extractCString(from: bsd.pbi_comm)
             let isDetailed = cohort.detailedPIDs.contains(pid)
-            let needsPath = isDetailed
-                || cohort.pathOnlyPIDs.contains(pid)
-                || comm.caseInsensitiveCompare("caddy") == .orderedSame
+            let exePath: String?
+            if let prefetched = cohort.prefetchedPaths[pid] {
+                exePath = prefetched
+            } else if isDetailed || cohort.pathOnlyPIDs.contains(pid)
+                || comm.caseInsensitiveCompare("caddy") == .orderedSame {
+                exePath = readExecutablePath(pid: pid)
+            } else {
+                exePath = nil
+            }
             var proc = RawProcessInfo(
                 pid: pid,
                 ppid: Int32(bsd.pbi_ppid),
@@ -182,7 +192,7 @@ private extension DarwinProcessScanner {
                 uid: bsd.pbi_uid,
                 comm: comm,
                 startTimeEpochUs: startUs,
-                executablePath: needsPath ? readExecutablePath(pid: pid) : nil,
+                executablePath: exePath,
                 listeningSockets: socketsByPID[pid] ?? []
             )
             if isDetailed {
@@ -244,164 +254,94 @@ private extension DarwinProcessScanner {
         }
     }
 
-    private func readArguments(pid: Int32, scratch: inout [UInt8]) -> [String] {
-        var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
-        var actualSize = scratch.count
-        var rc = scratch.withUnsafeMutableBytes { ptr in
-            sysctl(&mib, 3, ptr.baseAddress, &actualSize, nil, 0)
-        }
-        if rc != 0 && errno == ENOMEM {
-            var needed = 0
-            guard sysctl(&mib, 3, nil, &needed, nil, 0) == 0, needed > 0 else { return [] }
-            scratch = [UInt8](repeating: 0, count: needed + 256)
-            actualSize = scratch.count
-            rc = scratch.withUnsafeMutableBytes { ptr in
-                sysctl(&mib, 3, ptr.baseAddress, &actualSize, nil, 0)
-            }
-        }
-        guard rc == 0, actualSize > 0, actualSize <= scratch.count else { return [] }
-        return scratch.withUnsafeBytes { raw in
-            Self.parseKernProcargs2(bytes: UnsafeRawBufferPointer(rebasing: raw[0..<actualSize]))
-        }
-    }
-
-    private func readWorkingDirectory(pid: Int32) -> String? {
-        var info = proc_vnodepathinfo()
-        let expected = Int32(MemoryLayout<proc_vnodepathinfo>.stride)
-        let res = proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, expected)
-        guard res == expected else { return nil }
-        return Self.extractCString(from: info.pvi_cdir.vip_path)
-    }
-
-    private struct SocketScanOutput {
-        var socketsByPID: [Int32: [ListeningSocket]] = [:]
-        var uninspectedPIDs: Set<Int32> = []
-        var truncatedCount = 0
-    }
-
-    private func scanListeningSockets(for pids: [Int32], fdScratch: inout [proc_fdinfo]) -> SocketScanOutput {
-        var out = SocketScanOutput()
-        for pid in pids {
-            scanSocketsForSinglePID(pid, into: &out, fdScratch: &fdScratch)
-        }
-        return out
-    }
-
-    private func scanSocketsForSinglePID(
-        _ pid: Int32,
-        into out: inout SocketScanOutput,
-        fdScratch: inout [proc_fdinfo]
-    ) {
-        let fdStride = MemoryLayout<proc_fdinfo>.stride
-        let sockSize = Int32(MemoryLayout<socket_fdinfo>.stride)
-        var actualBytes: Int32 = -1
-        for attempt in 0..<3 {
-            let capBytes = Int32(fdScratch.count * fdStride)
-            actualBytes = fdScratch.withUnsafeMutableBytes { buf in
-                proc_pidinfo(pid, PROC_PIDLISTFDS, 0, buf.baseAddress, capBytes)
-            }
-            if actualBytes < 0 {
-                if errno == EPERM { out.uninspectedPIDs.insert(pid) }
-                return
-            }
-            if actualBytes < capBytes { break }
-            if attempt == 2 {
-                out.truncatedCount += 1
-                break
-            }
-            let needed = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
-            let nextCount = max(fdScratch.count * 2, (Int(max(needed, 0)) / fdStride) + 32)
-            fdScratch = [proc_fdinfo](repeating: proc_fdinfo(), count: min(nextCount, 16_384))
-        }
-        guard actualBytes > 0 else { return }
-
-        let validCount = Int(actualBytes) / fdStride
-        var endpoints: [SocketEndpoint] = []
-        for idx in 0..<validCount where fdScratch[idx].proc_fdtype == UInt32(PROX_FDTYPE_SOCKET) {
-            var sock = socket_fdinfo()
-            let res = proc_pidfdinfo(pid, fdScratch[idx].proc_fd, PROC_PIDFDSOCKETINFO, &sock, sockSize)
-            if res == sockSize, let ep = extractListeningTCPEndpoint(from: sock) {
-                endpoints.append(ep)
-            }
-        }
-        if !endpoints.isEmpty {
-            out.socketsByPID[pid] = Self.mergeSockets(endpoints)
-        }
-    }
-
-    private func extractListeningTCPEndpoint(from sock: socket_fdinfo) -> SocketEndpoint? {
-        guard sock.psi.soi_kind == Int32(SOCKINFO_TCP) else { return nil }
-        let tcp = sock.psi.soi_proto.pri_tcp
-        guard tcp.tcpsi_state == Int32(TSI_S_LISTEN) else { return nil }
-        let port = Int(UInt16(bigEndian: UInt16(truncatingIfNeeded: tcp.tcpsi_ini.insi_lport)))
-        guard port > 0 else { return nil }
-
-        let vflag = tcp.tcpsi_ini.insi_vflag
-        if (vflag & UInt8(INI_IPV6)) != 0 {
-            var addr6 = tcp.tcpsi_ini.insi_laddr.ina_6
-            let str = withUnsafeTemporaryAllocation(of: CChar.self, capacity: Int(INET6_ADDRSTRLEN)) { buf -> String in
-                guard let base = buf.baseAddress,
-                      inet_ntop(AF_INET6, &addr6, base, socklen_t(buf.count)) != nil else { return "" }
-                return String(cString: base)
-            }
-            return SocketEndpoint(port: port, address: str == "::" ? "*" : str, isIPv4: false, isIPv6: true)
-        }
-        var addr4 = tcp.tcpsi_ini.insi_laddr.ina_46.i46a_addr4
-        let str = withUnsafeTemporaryAllocation(of: CChar.self, capacity: Int(INET_ADDRSTRLEN)) { buf -> String in
-            guard let base = buf.baseAddress,
-                  inet_ntop(AF_INET, &addr4, base, socklen_t(buf.count)) != nil else { return "" }
-            return String(cString: base)
-        }
-        return SocketEndpoint(port: port, address: str == "0.0.0.0" ? "*" : str, isIPv4: true, isIPv6: false)
-    }
-
     private func expandTargetCohort(
         seeds: Set<Int32>,
         bsdTable: [Int32: proc_bsdinfo],
         boundaryHints: ProcessBoundaryHints
     ) -> TargetCohort {
+        var cohort = TargetCohort(detailedPIDs: seeds)
+        for seed in seeds {
+            walkAncestors(from: seed, bsdTable: bsdTable, boundaryHints: boundaryHints, cohort: &cohort)
+        }
+        expandDescendants(bsdTable: bsdTable, selfPID: boundaryHints.selfPID, detailed: &cohort.detailedPIDs)
+        return cohort
+    }
+
+    private func walkAncestors(
+        from seed: Int32,
+        bsdTable: [Int32: proc_bsdinfo],
+        boundaryHints: ProcessBoundaryHints,
+        cohort: inout TargetCohort
+    ) {
+        var cur = seed
+        var steps = 0
+        var crossedLauncher = false
+        while steps < ProcessTreeLimits.maxAncestorDepth, let bsd = bsdTable[cur] {
+            if cur != seed, !crossedLauncher {
+                let exePath = cachedExecutablePath(pid: cur, cache: &cohort.prefetchedPaths)
+                if isLauncherBoundary(
+                    pid: cur,
+                    bsd: bsd,
+                    executablePath: exePath,
+                    selfPID: boundaryHints.selfPID,
+                    launchers: boundaryHints.launcherNames
+                ) {
+                    crossedLauncher = true
+                }
+            }
+            if crossedLauncher { cohort.pathOnlyPIDs.insert(cur) } else { cohort.detailedPIDs.insert(cur) }
+            let ppid = Int32(bsd.pbi_ppid)
+            if ppid <= 1 || ppid == cur || ppid == boundaryHints.selfPID { break }
+            cur = ppid
+            steps += 1
+        }
+    }
+
+    private func cachedExecutablePath(pid: Int32, cache: inout [Int32: String]) -> String? {
+        if let cached = cache[pid] { return cached }
+        guard let fetched = readExecutablePath(pid: pid) else { return nil }
+        cache[pid] = fetched
+        return fetched
+    }
+
+    private func expandDescendants(
+        bsdTable: [Int32: proc_bsdinfo],
+        selfPID: Int32,
+        detailed: inout Set<Int32>
+    ) {
         var children: [Int32: [Int32]] = [:]
         children.reserveCapacity(bsdTable.count / 2)
         for (pid, bsd) in bsdTable {
             children[Int32(bsd.pbi_ppid), default: []].append(pid)
         }
-        let launchers = boundaryHints.launcherNames
-        var detailed = seeds
-        var pathOnly = Set<Int32>()
-
-        for seed in seeds {
-            var cur = seed
-            var steps = 0
-            var crossedLauncher = false
-            while steps < 16, let bsd = bsdTable[cur] {
-                let commLower = Self.extractCString(from: bsd.pbi_comm).lowercased()
-                let trimmed = commLower.hasPrefix("-") ? String(commLower.dropFirst()) : commLower
-                let isBoundary = (cur != seed) && (
-                    cur == boundaryHints.selfPID
-                        || launchers.contains(trimmed)
-                )
-                if isBoundary { crossedLauncher = true }
-                if crossedLauncher {
-                    pathOnly.insert(cur)
-                } else {
-                    detailed.insert(cur)
-                }
-                let ppid = Int32(bsd.pbi_ppid)
-                if ppid <= 1 || ppid == cur || ppid == boundaryHints.selfPID { break }
-                cur = ppid
-                steps += 1
-            }
-        }
-
         var queue = Array(detailed)
         while let cur = queue.popLast() {
-            for child in children[cur] ?? [] where !detailed.contains(child) {
-                if child == boundaryHints.selfPID { continue }
+            for child in children[cur] ?? [] where child != selfPID && !detailed.contains(child) {
                 detailed.insert(child)
                 queue.append(child)
             }
         }
-        return TargetCohort(detailedPIDs: detailed, pathOnlyPIDs: pathOnly)
+    }
+
+    private func isLauncherBoundary(
+        pid: Int32,
+        bsd: proc_bsdinfo,
+        executablePath: String?,
+        selfPID: Int32,
+        launchers: Set<String>
+    ) -> Bool {
+        if pid == selfPID { return true }
+        let base: String
+        if let exe = executablePath {
+            let last = PathString.lastComponent(exe)
+            base = last.isEmpty ? Self.extractCString(from: bsd.pbi_comm) : last
+        } else {
+            let comm = Self.extractCString(from: bsd.pbi_comm)
+            base = comm.hasPrefix("-") ? String(comm.dropFirst()) : comm
+        }
+        let lowered = base.lowercased()
+        if lowered == "loftapp" || launchers.contains(lowered) { return true }
+        return BuildContext.matchesAppBundleName(executablePath, in: launchers)
     }
 
     private func enrichProcessDetails(
