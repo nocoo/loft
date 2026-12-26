@@ -145,7 +145,7 @@ public final class LoftViewModel {
         }
         if show, !wasShowing, snapshot != nil {
             Task { @MainActor [weak self] in
-                await self?.refreshNow()
+                await self?.refreshNow(waitIfRefreshing: true)
             }
         }
     }
@@ -291,9 +291,14 @@ public final class LoftViewModel {
         }
     }
 
-    public func refreshNow(forceLaunchd: Bool = false, forceCaddy: Bool = false) async {
+    public func refreshNow(
+        forceLaunchd: Bool = false,
+        forceCaddy: Bool = false,
+        waitIfRefreshing: Bool = false
+    ) async {
+        let shouldWait = forceLaunchd || forceCaddy || waitIfRefreshing
         if isRefreshing {
-            guard forceLaunchd || forceCaddy else { return }
+            guard shouldWait else { return }
             while isRefreshing {
                 try? await Task.sleep(nanoseconds: 20_000_000)
             }
@@ -309,7 +314,7 @@ public final class LoftViewModel {
                 forceRefreshCaddy: forceCaddy,
                 isOnlineDaemon: true,
                 expectedIntervalSec: activePollingIntervalSec,
-                waitIfInFlight: forceLaunchd || forceCaddy,
+                waitIfInFlight: shouldWait,
                 awaitExternalRefresh: forceLaunchd || forceCaddy,
                 includeSystemLaunchd: showSystemProcesses
             )

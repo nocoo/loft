@@ -111,7 +111,7 @@ final class ServiceIconPickerState {
         case let .success(saved):
             return .success(PreparedIconSubmission(
                 persistedPath: saved.localIconPath,
-                createdManagedFilePath: saved.localIconPath
+                createdManagedFilePath: saved.createdNewFile ? saved.localIconPath : nil
             ))
         case let .failure(err):
             return .failure(err)

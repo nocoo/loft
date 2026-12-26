@@ -71,6 +71,8 @@ final class CachingDiscoveryIconHardeningTests: XCTestCase {
         try Data([0x89, 0x50, 0x4E, 0x47]).write(to: managedReferenced)
         let managedOrphan = ctx.paths.iconsDir.appendingPathComponent("orphan.png")
         try Data([0x89, 0x50, 0x4E, 0x47]).write(to: managedOrphan)
+        let managedConcurrent = ctx.paths.iconsDir.appendingPathComponent("concurrent.png")
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: managedConcurrent)
 
         let svc = ServiceDefinition(
             id: "used",
@@ -83,14 +85,61 @@ final class CachingDiscoveryIconHardeningTests: XCTestCase {
         try ctx.serviceStore.create(svc)
         let vm = LoftViewModel(context: ctx)
 
+        // Concurrent registration written to disk after vm initialized
+        let concurrentSvc = ServiceDefinition(
+            id: "concurrent",
+            name: "concurrent",
+            mode: .loft,
+            cwd: dir.path,
+            command: ["bun", "run", "dev"],
+            logoPath: managedConcurrent.path
+        )
+        try ctx.serviceStore.create(concurrentSvc)
+
         vm.cleanupUnreferencedManagedIcon(atPath: userPNG.path)
         XCTAssertTrue(FileManager.default.fileExists(atPath: userPNG.path))
 
         vm.cleanupUnreferencedManagedIcon(atPath: managedReferenced.path)
         XCTAssertTrue(FileManager.default.fileExists(atPath: managedReferenced.path))
 
+        vm.cleanupUnreferencedManagedIcon(atPath: managedConcurrent.path)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: managedConcurrent.path))
+
         vm.cleanupUnreferencedManagedIcon(atPath: managedOrphan.path)
         XCTAssertFalse(FileManager.default.fileExists(atPath: managedOrphan.path))
+    }
+
+    func testRepeatedIconPersistReportsCreatedNewFileFalse() throws {
+        let dir = try makeTempDir("icon-dup")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let ctx = try makeContext(dir: dir)
+        try FileManager.default.createDirectory(at: ctx.paths.iconsDir, withIntermediateDirectories: true)
+        let identity = HexlyProjectIdentity(
+            id: "demo",
+            owner: "nocoo",
+            repo: "demo",
+            title: "Demo",
+            smallIconURL: "https://hexly.ai/demo-s.png",
+            largeIconURL: "https://hexly.ai/demo-l.png"
+        )
+        let payload = HexlyIconPayload(
+            identity: identity,
+            imageData: Data([0x89, 0x50, 0x4E, 0x47]),
+            fileExtension: "png",
+            sha256Prefix: "deadbeef0123"
+        )
+        let first = try ctx.hexlyIconClient.persistIconPayload(
+            payload,
+            targetSlug: "demo",
+            iconsDir: ctx.paths.iconsDir
+        ).get()
+        let second = try ctx.hexlyIconClient.persistIconPayload(
+            payload,
+            targetSlug: "demo",
+            iconsDir: ctx.paths.iconsDir
+        ).get()
+        XCTAssertTrue(first.createdNewFile)
+        XCTAssertFalse(second.createdNewFile)
     }
 
     @MainActor

@@ -107,7 +107,10 @@ extension CLIApplication {
         }
 
         if info.service.mode == .launchd {
-            try context.launchAgentManager.start(service: info.service, snapshot: info.launchdSnap)
+            let inspector = context.launchdInspector
+            try context.launchAgentManager.start(service: info.service, snapshot: info.launchdSnap) {
+                inspector.refresh(queryPrintForRunning: false, bypassPlistCache: true)
+            }
             let out = json
                 ? CLIJSON.encodeEnvelope(command: "start", data: ["id": id, "mode": "launchd", "status": "started"])
                 : "Started LaunchAgent '\(id)'.\n"
@@ -145,7 +148,10 @@ extension CLIApplication {
             if info.report.state == .runningExternal {
                 try await stopMatchedExternal(info.service, report: info.report, config: info.config, context: context)
             }
-            try context.launchAgentManager.restart(service: info.service, snapshot: info.launchdSnap)
+            let inspector = context.launchdInspector
+            try context.launchAgentManager.restart(service: info.service, snapshot: info.launchdSnap) {
+                inspector.refresh(queryPrintForRunning: false, bypassPlistCache: true)
+            }
             let out = json
                 ? CLIJSON.encodeEnvelope(command: "restart", data: ["id": id, "mode": "launchd"])
                 : "Restarted LaunchAgent '\(id)'.\n"
@@ -288,8 +294,11 @@ extension CLIApplication {
         }
         if opts.unload {
             if svc.mode == .launchd {
-                let snap = context.launchdInspector.refresh(queryPrintForRunning: false)
-                try context.launchAgentManager.stop(service: svc, snapshot: snap)
+                let inspector = context.launchdInspector
+                let snap = inspector.refresh(queryPrintForRunning: false, bypassPlistCache: true)
+                try context.launchAgentManager.stop(service: svc, snapshot: snap) {
+                    inspector.refresh(queryPrintForRunning: false, bypassPlistCache: true)
+                }
             } else {
                 let info = try await resolveServiceAndState(id: svc.id, context: context)
                 switch info.report.state {
@@ -332,16 +341,17 @@ extension CLIApplication {
             noStart: opts.noStart,
             dryRun: opts.dryRun
         )
-        let outcome = try await context.launchAgentManager.promote(
-            request: PromoteRequest(
-                service: info.service,
-                options: promOpts,
-                config: info.config,
-                stateReport: info.report,
-                launchdSnapshot: info.launchdSnap
-            ),
-            serviceStore: context.serviceStore
-        )
+        let inspector = context.launchdInspector
+        let promReq = PromoteRequest(
+            service: info.service,
+            options: promOpts,
+            config: info.config,
+            stateReport: info.report,
+            launchdSnapshot: info.launchdSnap
+        ) {
+            inspector.refresh(queryPrintForRunning: false, bypassPlistCache: true)
+        }
+        let outcome = try await context.launchAgentManager.promote(request: promReq, serviceStore: context.serviceStore)
         switch outcome {
         case let .dryRun(label, plistPath, xml):
             let payload = ["label": label, "plistPath": plistPath, "plistXML": xml]
@@ -366,12 +376,15 @@ extension CLIApplication {
     ) async throws -> CLIExecutionResult {
         try context.launchAgentManager.reconcileOrThrow(serviceId: id, serviceStore: context.serviceStore)
         let info = try await resolveServiceAndState(id: id, context: context)
+        let inspector = context.launchdInspector
         let outcome = try context.launchAgentManager.demote(
             service: info.service,
             deletePlist: deletePlist,
             launchdSnapshot: info.launchdSnap,
             serviceStore: context.serviceStore
-        )
+        ) {
+            inspector.refresh(queryPrintForRunning: false, bypassPlistCache: true)
+        }
         let out = json
             ? CLIJSON.encodeEnvelope(command: "demote", data: outcome.service, date: context.clock.nowDate())
             : "Demoted '\(id)' to mode 'loft'.\n"

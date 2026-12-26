@@ -17,6 +17,13 @@ public struct ServiceStore: Sendable {
         }
     }
 
+    public func withLockedRead<T>(_ body: (ServiceRegistry) throws -> T) throws -> T {
+        try FileLock.withLock(at: paths.registryLockURL) {
+            let registry = try loadUnlocked()
+            return try body(registry)
+        }
+    }
+
     public func save(_ registry: ServiceRegistry) throws {
         try validate(registry)
         try FileLock.withLock(at: paths.registryLockURL) {

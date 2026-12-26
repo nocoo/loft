@@ -173,7 +173,7 @@ public enum CLIApplication {
         let pidStates = loadPidStates(paths: context.paths, services: services)
         let daemonOnline = checkDaemon ? await context.socketClient.ping() : false
 
-        var snap = await context.scanCoordinator.runOnce(
+        var paired = await context.scanCoordinator.runOncePaired(
             config: config,
             services: services,
             pidStates: pidStates,
@@ -188,7 +188,7 @@ public enum CLIApplication {
         )
         if let sampleSec, sampleSec > 0 {
             try await context.clock.sleep(nanoseconds: UInt64(sampleSec) * 1_000_000_000)
-            snap = await context.scanCoordinator.runOnce(
+            paired = await context.scanCoordinator.runOncePaired(
                 config: config,
                 services: services,
                 pidStates: pidStates,
@@ -202,16 +202,15 @@ public enum CLIApplication {
                 )
             )
         }
-        guard let resolved = snap else {
+        guard let resolved = paired else {
             throw LoftError(code: .runtimeError, message: "Scan failed to produce a snapshot.")
         }
-        let launchdSnapshot = await context.scanCoordinator.currentLaunchdSnapshot()
         return FreshScanEnvironment(
-            snapshot: resolved,
+            snapshot: resolved.snapshot,
             config: config,
             services: services,
             pidStates: pidStates,
-            launchdSnapshot: launchdSnapshot,
+            launchdSnapshot: resolved.launchdSnapshot,
             daemonOnline: daemonOnline
         )
     }

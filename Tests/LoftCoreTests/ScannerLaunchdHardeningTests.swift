@@ -13,8 +13,12 @@ private final class ScannerTestClock: ClockProviding, @unchecked Sendable {
 
 private final class ScannerTestSignaler: ProcessSignaling, ProcessIdentityChecking, @unchecked Sendable {
     var liveByPID: [Int32: LiveProcessIdentity] = [:]
+    var sentSignals: [(Int32, Int32)] = []
 
-    func sendSignal(_ signal: Int32, to pid: Int32) -> Int32 { 0 }
+    func sendSignal(_ signal: Int32, to pid: Int32) -> Int32 {
+        sentSignals.append((signal, pid))
+        return 0
+    }
     func liveIdentity(pid: Int32) -> LiveProcessIdentity? { liveByPID[pid] }
     func activePortOwners(ports: Set<Int>) -> [Int: Set<Int32>] { [:] }
 }
@@ -142,17 +146,18 @@ final class ScannerHardeningTests: XCTestCase {
         )
         var unprot = TerminationConfig.default
         unprot.protectAppsAndSystem = false
-        let outcome = try await term.stop(
-            group: group,
-            trees: [tree],
-            scope: .tree,
-            targetLabel: "g",
-            config: unprot
-        )
-        if case let .stopped(signaled) = outcome {
-            XCTAssertTrue(signaled.isEmpty)
-        } else {
-            XCTFail("Expected stopped with zero signaled PIDs, got \(outcome)")
+        do {
+            _ = try await term.stop(
+                group: group,
+                trees: [tree],
+                scope: .tree,
+                targetLabel: "g",
+                config: unprot
+            )
+            XCTFail("Expected indeterminate error when live executable identity is unverified")
+        } catch let err as LoftError {
+            XCTAssertEqual(err.code, .indeterminate)
+            XCTAssertTrue(stub.sentSignals.isEmpty)
         }
     }
 

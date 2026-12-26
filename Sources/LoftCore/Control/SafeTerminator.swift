@@ -74,7 +74,17 @@ public struct SafeTerminator: Sendable {
         var signaledPIDs: [Int32] = []
         var lockedNodes: [LockedTargetNode] = []
         for target in plan.orderedNodes {
-            guard matchesLiveIdentity(target) else { continue }
+            switch evaluateLiveIdentity(target) {
+            case .exitedOrRecycled:
+                continue
+            case let .unverifiedExecutable(pid):
+                throw LoftError(
+                    code: .indeterminate,
+                    message: "Refusing to signal pid \(pid): live executable identity could not be verified."
+                )
+            case .matched:
+                break
+            }
             lockedNodes.append(target)
             let rc = signaler.sendSignal(SIGTERM, to: target.pid)
             if rc == 0 {
@@ -116,9 +126,17 @@ public struct SafeTerminator: Sendable {
         var targetsToPoll: [LockedTargetNode] = []
 
         for target in token.survivingInstances {
-            guard matchesLiveIdentity(target) else {
+            switch evaluateLiveIdentity(target) {
+            case .exitedOrRecycled:
                 alreadyExited.append(target.pid)
                 continue
+            case let .unverifiedExecutable(pid):
+                throw LoftError(
+                    code: .indeterminate,
+                    message: "Refusing SIGKILL for pid \(pid): live executable identity could not be verified."
+                )
+            case .matched:
+                break
             }
             let rc = signaler.sendSignal(SIGKILL, to: target.pid)
             if rc == ESRCH {
@@ -246,17 +264,6 @@ public struct SafeTerminator: Sendable {
         )
     }
 
-    private func matchesLiveIdentity(_ target: LockedTargetNode) -> Bool {
-        guard let live = identityChecker.liveIdentity(pid: target.pid) else { return false }
-        guard live.startTimeEpochUs == target.startTimeEpochUs, live.uid == target.uid else { return false }
-        if let expectedExe = target.executablePath {
-            guard live.executablePath == expectedExe else { return false }
-        } else if live.executablePath != nil {
-            return false
-        }
-        return true
-    }
-
     private func survivingMatches(in targets: [LockedTargetNode]) -> [LockedTargetNode] {
         targets.filter { matchesLiveIdentity($0) }
     }
@@ -319,5 +326,29 @@ public struct SafeTerminator: Sendable {
             try AtomicFileWriter.write(updated, to: tokenURL, permissions: 0o600)
             return token
         }
+    }
+}
+
+private extension SafeTerminator {
+    enum LiveIdentityStatus {
+        case matched
+        case exitedOrRecycled
+        case unverifiedExecutable(pid: Int32)
+    }
+
+    func evaluateLiveIdentity(_ target: LockedTargetNode) -> LiveIdentityStatus {
+        guard let live = identityChecker.liveIdentity(pid: target.pid) else { return .exitedOrRecycled }
+        guard live.startTimeEpochUs == target.startTimeEpochUs, live.uid == target.uid else {
+            return .exitedOrRecycled
+        }
+        if let expectedExe = target.executablePath {
+            return live.executablePath == expectedExe ? .matched : .unverifiedExecutable(pid: target.pid)
+        }
+        return live.executablePath == nil ? .matched : .unverifiedExecutable(pid: target.pid)
+    }
+
+    func matchesLiveIdentity(_ target: LockedTargetNode) -> Bool {
+        if case .matched = evaluateLiveIdentity(target) { return true }
+        return false
     }
 }

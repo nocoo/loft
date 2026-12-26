@@ -51,7 +51,10 @@ private extension CLIApplication {
         }
         if let svc = hit.serviceDefinition, svc.mode == .launchd, opts.singlePid == nil {
             if !opts.dryRun {
-                try ctx.launchAgentManager.stop(service: svc, snapshot: env.launchdSnapshot)
+                let inspector = ctx.launchdInspector
+                try ctx.launchAgentManager.stop(service: svc, snapshot: env.launchdSnapshot) {
+                    inspector.refresh(queryPrintForRunning: false, bypassPlistCache: true)
+                }
             }
             let data = ["status": opts.dryRun ? "dryRun" : "stopped", "target": hit.targetLabel]
             let out = json

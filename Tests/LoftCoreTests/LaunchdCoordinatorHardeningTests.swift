@@ -291,12 +291,62 @@ final class LaunchdCoordinatorHardeningTests: XCTestCase {
 
         transport.releaseBlockedCall()
         try? await Task.sleep(nanoseconds: 50_000_000)
-        let finalSnap = await coord.runOnce(
+        let finalSnap = await coord.runOncePaired(
             config: .default,
             services: [],
             pidStates: [:],
             options: ScanRunOptions(awaitExternalRefresh: false)
         )
-        XCTAssertEqual(finalSnap?.caddyStatus.routes.first?.host, "fresh-forced.dev.hexly.ai")
+        XCTAssertEqual(finalSnap?.snapshot.caddyStatus.routes.first?.host, "fresh-forced.dev.hexly.ai")
+        XCTAssertEqual(finalSnap?.launchdSnapshot.availability, .available)
+    }
+
+    func testLiveLaunchdVerificationUnderLockCatchesConcurrentBootstrapAndBootout() throws {
+        let dir = try makeTempDir("ldrace")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let paths = try ConfigPaths.resolve(cliConfigDir: dir.path, environment: [:], homeDirectory: dir.path)
+        let laDir = paths.userLaunchAgentsDir
+        try FileManager.default.createDirectory(at: laDir, withIntermediateDirectories: true)
+        let plistPath = laDir.appendingPathComponent("com.test.race.plist").path
+        try renderPlist(label: "com.test.race", cwd: dir.path).write(to: URL(fileURLWithPath: plistPath))
+
+        let store = ServiceStore(paths: paths)
+        let svc = ServiceDefinition(
+            id: "race",
+            name: "race",
+            mode: .launchd,
+            cwd: dir.path,
+            command: ["/bin/sleep", "1"],
+            launchd: LaunchdConfig(label: "com.test.race", plistPath: plistPath, ownedByLoft: true)
+        )
+        try store.create(svc)
+
+        let exec = HardeningLaunchctlStub()
+        let manager = LaunchAgentManager(paths: paths, executor: exec, uid: 501, allowCustomProfileLaunchd: true)
+        let staleUnloaded = LaunchdSnapshot(availability: .available, jobsByPID: [:], jobsByLabel: [:])
+        let liveLoadedJob = LaunchdJobInfo(label: "com.test.race", pid: 901, isLoaded: true, plistPath: plistPath)
+        let liveLoaded = LaunchdSnapshot(
+            availability: .available,
+            jobsByPID: [901: liveLoadedJob],
+            jobsByLabel: ["com.test.race": liveLoadedJob]
+        )
+
+        // Concurrent bootstrap happened after scan: stop & demote must still bootout
+        try manager.stop(service: svc, snapshot: staleUnloaded) { liveLoaded }
+        XCTAssertTrue(exec.recordedArgs.contains(["bootout", "gui/501/com.test.race"]))
+
+        exec.recordedArgs.removeAll()
+        _ = try manager.demote(
+            service: svc,
+            deletePlist: false,
+            launchdSnapshot: staleUnloaded,
+            serviceStore: store
+        ) { liveLoaded }
+        XCTAssertTrue(exec.recordedArgs.contains(["bootout", "gui/501/com.test.race"]))
+
+        // Concurrent bootout happened after scan: start must bootstrap instead of skipping
+        exec.recordedArgs.removeAll()
+        try manager.start(service: svc, snapshot: liveLoaded) { staleUnloaded }
+        XCTAssertTrue(exec.recordedArgs.contains(["bootstrap", "gui/501", plistPath]))
     }
 }

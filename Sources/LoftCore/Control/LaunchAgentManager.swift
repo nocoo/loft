@@ -8,19 +8,22 @@ public struct PromoteRequest: Sendable {
     public let config: LoftConfig
     public let stateReport: ServiceStateReport
     public let launchdSnapshot: LaunchdSnapshot
+    public let refreshSnapshot: (@Sendable () -> LaunchdSnapshot)?
 
     public init(
         service: ServiceDefinition,
         options: PromoteOptions,
         config: LoftConfig,
         stateReport: ServiceStateReport,
-        launchdSnapshot: LaunchdSnapshot
+        launchdSnapshot: LaunchdSnapshot,
+        refreshSnapshot: (@Sendable () -> LaunchdSnapshot)? = nil
     ) {
         self.service = service
         self.options = options
         self.config = config
         self.stateReport = stateReport
         self.launchdSnapshot = launchdSnapshot
+        self.refreshSnapshot = refreshSnapshot
     }
 }
 
@@ -102,9 +105,12 @@ public struct LaunchAgentManager: Sendable {
         }
     }
 
-    public func start(service: ServiceDefinition, snapshot: LaunchdSnapshot) throws {
+    public func start(
+        service: ServiceDefinition,
+        snapshot: LaunchdSnapshot,
+        refreshSnapshot: (@Sendable () -> LaunchdSnapshot)? = nil
+    ) throws {
         try ensureLaunchdMutationAllowed()
-        try ensureLaunchdAvailable(snapshot)
         guard service.mode == .launchd, let plistPath = service.launchd.plistPath else {
             throw LoftError(code: .invalidArgs, message: "Service '\(service.id)' is missing a LaunchAgent plistPath.")
         }
@@ -112,8 +118,10 @@ public struct LaunchAgentManager: Sendable {
         let domain = "gui/\(uid)"
         let target = "\(domain)/\(label)"
         return try withServiceAndLaunchdLock(serviceId: service.id, label: label) {
-            let job = snapshot.jobsByLabel[label]
-            let isLoaded = snapshot.isLoaded(label: label)
+            let liveSnap = refreshSnapshot?() ?? snapshot
+            try ensureLaunchdAvailable(liveSnap)
+            let job = liveSnap.jobsByLabel[label]
+            let isLoaded = liveSnap.isLoaded(label: label)
             if isLoaded && job?.pid != nil { return }
             if !isLoaded {
                 try runLaunchctl(["bootstrap", domain, plistPath], failurePrefix: "launchctl bootstrap")
@@ -126,29 +134,39 @@ public struct LaunchAgentManager: Sendable {
         }
     }
 
-    public func stop(service: ServiceDefinition, snapshot: LaunchdSnapshot) throws {
+    public func stop(
+        service: ServiceDefinition,
+        snapshot: LaunchdSnapshot,
+        refreshSnapshot: (@Sendable () -> LaunchdSnapshot)? = nil
+    ) throws {
         try ensureLaunchdMutationAllowed()
-        try ensureLaunchdAvailable(snapshot)
         guard service.mode == .launchd else {
             throw LoftError(code: .invalidArgs, message: "Service '\(service.id)' is not a LaunchAgent service.")
         }
         let label = service.launchd.label
         return try withServiceAndLaunchdLock(serviceId: service.id, label: label) {
-            if snapshot.isLoaded(label: label) {
+            let liveSnap = refreshSnapshot?() ?? snapshot
+            try ensureLaunchdAvailable(liveSnap)
+            if liveSnap.isLoaded(label: label) {
                 try runLaunchctl(["bootout", "gui/\(uid)/\(label)"], failurePrefix: "launchctl bootout")
             }
         }
     }
 
-    public func restart(service: ServiceDefinition, snapshot: LaunchdSnapshot) throws {
+    public func restart(
+        service: ServiceDefinition,
+        snapshot: LaunchdSnapshot,
+        refreshSnapshot: (@Sendable () -> LaunchdSnapshot)? = nil
+    ) throws {
         try ensureLaunchdMutationAllowed()
-        try ensureLaunchdAvailable(snapshot)
         guard service.mode == .launchd else {
             throw LoftError(code: .invalidArgs, message: "Service '\(service.id)' is not a LaunchAgent service.")
         }
         let label = service.launchd.label
         return try withServiceAndLaunchdLock(serviceId: service.id, label: label) {
-            if snapshot.isLoaded(label: label) {
+            let liveSnap = refreshSnapshot?() ?? snapshot
+            try ensureLaunchdAvailable(liveSnap)
+            if liveSnap.isLoaded(label: label) {
                 try runLaunchctl(["kickstart", "-k", "gui/\(uid)/\(label)"], failurePrefix: "launchctl kickstart -k")
             } else {
                 guard let plistPath = service.launchd.plistPath else {
@@ -200,7 +218,8 @@ public struct LaunchAgentManager: Sendable {
             keepAlive: spec.keepAlive,
             runAtLoad: spec.runAtLoad,
             noStart: options.noStart,
-            transition: transition
+            transition: transition,
+            refreshSnapshot: request.refreshSnapshot
         )
         return try commitPromoteTransaction(spec: commitSpec, serviceStore: serviceStore)
     }
@@ -268,6 +287,9 @@ public struct LaunchAgentManager: Sendable {
             wasRunning: running
         )
         try withServiceAndLaunchdLock(serviceId: request.service.id, label: label) {
+            if let refresh = request.refreshSnapshot {
+                try validatePromoteCollisions(label: label, plistURL: plistURL, snapshot: refresh())
+            }
             if FileManager.default.fileExists(atPath: paths.launchdOwnerMarkerURL(forLabel: label).path)
                 || FileManager.default.fileExists(atPath: paths.transitionURL(for: request.service.id).path) {
                 throw LoftError(
@@ -294,15 +316,14 @@ extension LaunchAgentManager {
         service: ServiceDefinition,
         deletePlist: Bool,
         launchdSnapshot: LaunchdSnapshot,
-        serviceStore: ServiceStore
+        serviceStore: ServiceStore,
+        refreshSnapshot: (@Sendable () -> LaunchdSnapshot)? = nil
     ) throws -> DemoteOutcome {
         try ensureLaunchdMutationAllowed()
-        try ensureLaunchdAvailable(launchdSnapshot)
         guard service.mode == .launchd else {
             throw LoftError(code: .invalidArgs, message: "Service '\(service.id)' is already mode 'loft'.")
         }
         let label = service.launchd.label
-        let plistPath = service.launchd.plistPath ?? launchdSnapshot.jobsByLabel[label]?.plistPath
         var updated = service
         updated.mode = .loft
         updated.launchd.plistPath = nil
@@ -310,9 +331,9 @@ extension LaunchAgentManager {
             service: service,
             updated: updated,
             label: label,
-            plistPath: plistPath,
             deletePlist: deletePlist,
-            launchdSnapshot: launchdSnapshot
+            launchdSnapshot: launchdSnapshot,
+            refreshSnapshot: refreshSnapshot
         )
         let plistResult = try executeDemoteLocked(spec: spec, serviceStore: serviceStore)
         return DemoteOutcome(
@@ -326,13 +347,16 @@ extension LaunchAgentManager {
         let service: ServiceDefinition
         let updated: ServiceDefinition
         let label: String
-        let plistPath: String?
         let deletePlist: Bool
         let launchdSnapshot: LaunchdSnapshot
+        let refreshSnapshot: (@Sendable () -> LaunchdSnapshot)?
     }
 
     private func executeDemoteLocked(spec: DemoteExecutionSpec, serviceStore: ServiceStore) throws -> PlistDisposition {
         try withServiceAndLaunchdLock(serviceId: spec.service.id, label: spec.label) {
+            let liveSnap = spec.refreshSnapshot?() ?? spec.launchdSnapshot
+            try ensureLaunchdAvailable(liveSnap)
+            let plistPath = spec.service.launchd.plistPath ?? liveSnap.jobsByLabel[spec.label]?.plistPath
             let markerURL = paths.launchdOwnerMarkerURL(forLabel: spec.label)
             if FileManager.default.fileExists(atPath: markerURL.path)
                 || FileManager.default.fileExists(atPath: paths.transitionURL(for: spec.service.id).path) {
@@ -345,10 +369,10 @@ extension LaunchAgentManager {
                 service: spec.service,
                 updated: spec.updated,
                 label: spec.label,
-                plistPath: spec.plistPath,
-                snapshot: spec.launchdSnapshot
+                plistPath: plistPath,
+                snapshot: liveSnap
             )
-            let snapshotData = spec.plistPath.flatMap { try? Data(contentsOf: URL(fileURLWithPath: $0)) }
+            let snapshotData = plistPath.flatMap { try? Data(contentsOf: URL(fileURLWithPath: $0)) }
             try writeTransitionAndOwnerMarker(transition: current, plistData: snapshotData ?? Data())
             if current.wasLoaded {
                 try runLaunchctl(["bootout", "gui/\(uid)/\(spec.label)"], failurePrefix: "launchctl bootout")
@@ -358,7 +382,7 @@ extension LaunchAgentManager {
             do {
                 try serviceStore.upsert(spec.updated)
             } catch {
-                if current.wasLoaded, let plistPath = spec.plistPath,
+                if current.wasLoaded, let plistPath,
                    FileManager.default.fileExists(atPath: plistPath) {
                     try? runLaunchctl(["bootstrap", "gui/\(uid)", plistPath], failurePrefix: "rollback bootstrap")
                 }
@@ -368,7 +392,7 @@ extension LaunchAgentManager {
             try persistTransitionSnapshot(current)
             let result = try archiveOrDeleteOwnedPlist(
                 service: spec.service,
-                plistPath: spec.plistPath,
+                plistPath: plistPath,
                 deletePlist: spec.deletePlist
             )
             clearTransitionArtifacts(

@@ -28,6 +28,7 @@ struct PromoteCommitSpec {
     let runAtLoad: Bool
     let noStart: Bool
     let transition: TransitionSnapshot
+    var refreshSnapshot: (@Sendable () -> LaunchdSnapshot)?
 }
 
 struct PlistDisposition {
@@ -214,6 +215,9 @@ extension LaunchAgentManager {
                 label: spec.label,
                 operationId: spec.transition.operationId
             )
+            if let refresh = spec.refreshSnapshot {
+                try validatePromoteCollisions(label: spec.label, plistURL: spec.plistURL, snapshot: refresh())
+            }
             try writeExclusivePlist(spec.plistData, to: spec.plistURL)
             var currentTx = spec.transition.advancing(
                 phase: .plistWritten,
@@ -224,14 +228,8 @@ extension LaunchAgentManager {
             var didBootstrapThisOp = false
             do {
                 if !spec.noStart {
-                    try runLaunchctl(
-                        ["bootstrap", "gui/\(uid)", spec.plistURL.path],
-                        failurePrefix: "launchctl bootstrap"
-                    )
+                    try bootstrapAndKickstartPromote(spec: spec, tx: &currentTx)
                     didBootstrapThisOp = true
-                    currentTx = currentTx.advancing(phase: .bootstrapped, bootstrapAttempted: true)
-                    try persistTransitionSnapshot(currentTx)
-                    kickstartIfStoppedAfterBootstrap(label: spec.label)
                 }
                 try serviceStore.upsert(updated)
                 clearPromoteArtifacts(spec)
@@ -246,6 +244,13 @@ extension LaunchAgentManager {
             }
         }
         return .promoted(service: updated, label: spec.label, plistPath: spec.plistURL.path, started: !spec.noStart)
+    }
+
+    private func bootstrapAndKickstartPromote(spec: PromoteCommitSpec, tx: inout TransitionSnapshot) throws {
+        try runLaunchctl(["bootstrap", "gui/\(uid)", spec.plistURL.path], failurePrefix: "launchctl bootstrap")
+        tx = tx.advancing(phase: .bootstrapped, bootstrapAttempted: true)
+        try persistTransitionSnapshot(tx)
+        kickstartIfStoppedAfterBootstrap(label: spec.label)
     }
 
     private func clearPromoteArtifacts(_ spec: PromoteCommitSpec) {

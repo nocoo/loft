@@ -28,6 +28,16 @@ public struct ScanSnapshot: Sendable, Codable, Equatable {
     }
 }
 
+public struct PairedScanResult: Sendable {
+    public let snapshot: ScanSnapshot
+    public let launchdSnapshot: LaunchdSnapshot
+
+    public init(snapshot: ScanSnapshot, launchdSnapshot: LaunchdSnapshot) {
+        self.snapshot = snapshot
+        self.launchdSnapshot = launchdSnapshot
+    }
+}
+
 public struct ScanRunOptions: Sendable, Equatable {
     public var forceRefreshLaunchd: Bool
     public var forceRefreshCaddy: Bool
@@ -112,10 +122,6 @@ public actor ScanCoordinator {
         processScanner.scanCaddyListeningPorts()
     }
 
-    public func currentLaunchdSnapshot() -> LaunchdSnapshot {
-        cachedLaunchd
-    }
-
     public func currentHistorySnapshot() -> DaemonHistorySnapshot {
         alertEvaluator.historySnapshot(nowNs: clock.nowUptimeNs(), nowDate: clock.nowDate(), lastAlerts: lastAlerts)
     }
@@ -126,6 +132,15 @@ public actor ScanCoordinator {
         pidStates: [String: RuntimePidState],
         options: ScanRunOptions = ScanRunOptions()
     ) async -> ScanSnapshot? {
+        await runOncePaired(config: config, services: services, pidStates: pidStates, options: options)?.snapshot
+    }
+
+    public func runOncePaired(
+        config: LoftConfig,
+        services: [ServiceDefinition],
+        pidStates: [String: RuntimePidState],
+        options: ScanRunOptions = ScanRunOptions()
+    ) async -> PairedScanResult? {
         guard await acquireSlot(waitIfInFlight: options.waitIfInFlight) else { return nil }
         defer { releaseSlot() }
         return await executeScan(config: config, services: services, pidStates: pidStates, options: options)
@@ -158,7 +173,7 @@ public actor ScanCoordinator {
         services: [ServiceDefinition],
         pidStates: [String: RuntimePidState],
         options: ScanRunOptions
-    ) async -> ScanSnapshot {
+    ) async -> PairedScanResult {
         generation += 1
         let nowNs = clock.nowUptimeNs()
         let caddyPrefetch = startCaddyPrefetchIfNeeded(config: config.caddy, options: options, nowNs: nowNs)
@@ -182,9 +197,10 @@ public actor ScanCoordinator {
             nowNs: nowNs
         )
 
+        let launchdSnap = cachedLaunchd
         let groups = ProcessTreeBuilder(config: config).build(
             processes: rawScan.processes,
-            launchdSnapshot: cachedLaunchd,
+            launchdSnapshot: launchdSnap,
             services: services,
             pidStates: pidStates,
             caddyRoutes: cachedCaddy.routes,
@@ -198,15 +214,16 @@ public actor ScanCoordinator {
             expectedIntervalSec: options.expectedIntervalSec ?? config.scan.foregroundIntervalSec
         )
         lastAlerts = alerts
-        return ScanSnapshot(
+        let snapshot = ScanSnapshot(
             generation: generation,
             capturedAt: clock.nowDate(),
             coverage: rawScan.coverage,
             groups: groups,
             alerts: alerts,
             caddyStatus: cachedCaddy,
-            launchdAvailability: cachedLaunchd.availability
+            launchdAvailability: launchdSnap.availability
         )
+        return PairedScanResult(snapshot: snapshot, launchdSnapshot: launchdSnap)
     }
 
     private struct CaddyPrefetch {

@@ -182,9 +182,7 @@ struct MenuBarPanelView: View {
                 SortDirectionButton(ascending: viewModel.sortAscending, height: 30) {
                     viewModel.toggleSort(by: viewModel.sortOrder)
                 }
-                if display.hiddenSystemCount > 0 || viewModel.showSystemProcesses {
-                    systemFilterButton(hiddenCount: display.hiddenSystemCount)
-                }
+                systemFilterButton(hiddenCount: display.hiddenSystemCount)
             }
             LoftSegmentedPicker(
                 options: PopoverFilter.allCases.map { filter in
@@ -202,7 +200,7 @@ struct MenuBarPanelView: View {
 
     private func systemFilterButton(hiddenCount: Int) -> some View {
         let active = viewModel.showSystemProcesses
-        let title = active ? "System On" : "System (\(hiddenCount))"
+        let title = active ? "System On" : (hiddenCount > 0 ? "System (\(hiddenCount))" : "System")
         return Button {
             viewModel.setShowSystemProcesses(!viewModel.showSystemProcesses)
         } label: {

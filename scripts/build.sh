@@ -81,11 +81,13 @@ guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else {
     exit(1)
 }
 let count = CGImageSourceGetCount(src)
+let validAlpha: Set<CGImageAlphaInfo> = [.first, .last, .premultipliedFirst, .premultipliedLast]
 var sizes = Set<Int>()
 for idx in 0..<count {
     guard let img = CGImageSourceCreateImageAtIndex(src, idx, nil),
           img.width > 0, img.width == img.height,
-          img.alphaInfo != .none else {
+          validAlpha.contains(img.alphaInfo),
+          img.colorSpace?.model == .rgb else {
         fputs("ERROR: Failed to decode valid RGBA ICNS frame \(idx)\n", stderr)
         exit(1)
     }

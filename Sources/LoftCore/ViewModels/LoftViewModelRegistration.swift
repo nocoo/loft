@@ -62,12 +62,17 @@ extension LoftViewModel {
         let prefix = canonicalIconsDir.hasSuffix("/") ? canonicalIconsDir : "\(canonicalIconsDir)/"
         let canonicalTarget = ServiceMatcher.canonicalPath(path)
         guard canonicalTarget.hasPrefix(prefix) else { return }
-        let referenced = services.contains { svc in
-            guard let logo = svc.logoPath else { return false }
-            return logo == path || ServiceMatcher.canonicalPath(logo) == canonicalTarget
+        try? context.serviceStore.withLockedRead { registry in
+            let isReferenced: (ServiceDefinition) -> Bool = { svc in
+                guard let logo = svc.logoPath else { return false }
+                return logo == path || ServiceMatcher.canonicalPath(logo) == canonicalTarget
+            }
+            guard !registry.services.contains(where: isReferenced),
+                  !services.contains(where: isReferenced) else {
+                return
+            }
+            try? FileManager.default.removeItem(atPath: canonicalTarget)
         }
-        guard !referenced else { return }
-        try? FileManager.default.removeItem(atPath: canonicalTarget)
     }
 
     public func fetchHexlyIcon(

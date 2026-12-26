@@ -249,9 +249,7 @@ struct PortsPageView: View {
                 SortDirectionButton(ascending: viewModel.sortAscending, height: 30) {
                     viewModel.toggleSort(by: viewModel.sortOrder)
                 }
-                if display.hiddenSystemCount > 0 || viewModel.showSystemProcesses {
-                    systemToggleButton(hiddenCount: display.hiddenSystemCount)
-                }
+                systemToggleButton(hiddenCount: display.hiddenSystemCount)
             }
             LoftSegmentedPicker(options: segments, selection: $viewModel.selectedPopoverFilter, minHeight: 28)
         }
@@ -259,7 +257,7 @@ struct PortsPageView: View {
 
     private func systemToggleButton(hiddenCount: Int) -> some View {
         let active = viewModel.showSystemProcesses
-        let title = active ? "Hide System" : "Show System (\(hiddenCount))"
+        let title = active ? "Hide System" : (hiddenCount > 0 ? "Show System (\(hiddenCount))" : "Show System")
         return Button {
             viewModel.setShowSystemProcesses(!viewModel.showSystemProcesses)
         } label: {

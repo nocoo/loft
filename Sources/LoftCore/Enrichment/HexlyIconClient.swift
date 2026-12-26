@@ -184,10 +184,12 @@ public struct HexlyIconPayload: Sendable, Equatable {
 public struct HexlyIconFetchResult: Sendable, Equatable {
     public let identity: HexlyProjectIdentity
     public let localIconPath: String
+    public let createdNewFile: Bool
 
-    public init(identity: HexlyProjectIdentity, localIconPath: String) {
+    public init(identity: HexlyProjectIdentity, localIconPath: String, createdNewFile: Bool = true) {
         self.identity = identity
         self.localIconPath = localIconPath
+        self.createdNewFile = createdNewFile
     }
 }
 
@@ -387,9 +389,14 @@ public struct HexlyIconClient: HexlyIconFetching {
         let safeSlug = ConfigPaths.sanitizeFilename(targetSlug)
         let filename = "\(safeSlug)-\(payload.sha256Prefix).\(payload.fileExtension)"
         let fileURL = iconsDir.appendingPathComponent(filename)
+        let existedBefore = FileManager.default.fileExists(atPath: fileURL.path)
         do {
             try AtomicFileWriter.write(payload.imageData, to: fileURL, permissions: 0o644)
-            return .success(HexlyIconFetchResult(identity: payload.identity, localIconPath: fileURL.path))
+            return .success(HexlyIconFetchResult(
+                identity: payload.identity,
+                localIconPath: fileURL.path,
+                createdNewFile: !existedBefore
+            ))
         } catch let err as LoftError {
             return .failure(err)
         } catch {

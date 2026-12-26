@@ -129,8 +129,11 @@ extension LoftViewModel {
         do {
             let effectiveSvc = try reconcileAndReloadServiceForStop(group.serviceDefinition)
             if let svc = effectiveSvc, svc.mode == .launchd, singlePid == nil {
-                let snap = context.launchdInspector.refresh(queryPrintForRunning: false)
-                try context.launchAgentManager.stop(service: svc, snapshot: snap)
+                let inspector = context.launchdInspector
+                let snap = inspector.refresh(queryPrintForRunning: false, bypassPlistCache: true)
+                try context.launchAgentManager.stop(service: svc, snapshot: snap) {
+                    inspector.refresh(queryPrintForRunning: false, bypassPlistCache: true)
+                }
                 setForceToken(nil, forKey: group.projectKey)
                 actionError = nil
                 await refreshNow(forceLaunchd: true)
@@ -457,11 +460,8 @@ extension LoftViewModel {
         cleanPreviewState = nil
         if res.exitCode != 0 {
             actionError = Self.extractCLIErrorMessage(from: res)
-        } else if let env = try? CLIJSON.makeDecoder().decode(
-            CleanEnvelopePayload.self,
-            from: Data(res.stdout.utf8)
-        ),
-           let data = env.data {
+        } else if let env = try? CLIJSON.makeDecoder().decode(CleanEnvelopePayload.self, from: Data(res.stdout.utf8)),
+                  let data = env.data {
             actionError = nil
             cleanStatusNotice = "\(data.totalCandidates) idle agent(s) eligible."
         }
@@ -469,12 +469,12 @@ extension LoftViewModel {
 
     @discardableResult
     public func saveConfig(_ updated: LoftConfig) -> String? {
-        let oldDefaultSort = config.ui.defaultSort
+        let oldSort = config.ui.defaultSort
         let oldIncludeSystem = config.scan.includeSystemPorts
         do {
             try context.configStore.save(updated)
             config = updated
-            if updated.ui.defaultSort != oldDefaultSort {
+            if updated.ui.defaultSort != oldSort {
                 sortOrder = updated.ui.defaultSort
                 sortAscending = Self.defaultAscending(for: updated.ui.defaultSort)
             }
@@ -489,11 +489,7 @@ extension LoftViewModel {
         }
     }
 
-    public func updateConfig(_ updated: LoftConfig) {
-        _ = saveConfig(updated)
-    }
+    public func updateConfig(_ updated: LoftConfig) { _ = saveConfig(updated) }
 }
 
-private struct CleanEnvelopePayload: Decodable {
-    let data: CleanResultData?
-}
+private struct CleanEnvelopePayload: Decodable { let data: CleanResultData? }
