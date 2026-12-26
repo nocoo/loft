@@ -228,8 +228,7 @@ extension LaunchAgentManager {
             var didBootstrapThisOp = false
             do {
                 if !spec.noStart {
-                    try bootstrapAndKickstartPromote(spec: spec, tx: &currentTx)
-                    didBootstrapThisOp = true
+                    try bootstrapAndKickstartPromote(spec: spec, tx: &currentTx, didBootstrap: &didBootstrapThisOp)
                 }
                 try serviceStore.upsert(updated)
                 clearPromoteArtifacts(spec)
@@ -246,8 +245,13 @@ extension LaunchAgentManager {
         return .promoted(service: updated, label: spec.label, plistPath: spec.plistURL.path, started: !spec.noStart)
     }
 
-    private func bootstrapAndKickstartPromote(spec: PromoteCommitSpec, tx: inout TransitionSnapshot) throws {
+    private func bootstrapAndKickstartPromote(
+        spec: PromoteCommitSpec,
+        tx: inout TransitionSnapshot,
+        didBootstrap: inout Bool
+    ) throws {
         try runLaunchctl(["bootstrap", "gui/\(uid)", spec.plistURL.path], failurePrefix: "launchctl bootstrap")
+        didBootstrap = true
         tx = tx.advancing(phase: .bootstrapped, bootstrapAttempted: true)
         try persistTransitionSnapshot(tx)
         kickstartIfStoppedAfterBootstrap(label: spec.label)

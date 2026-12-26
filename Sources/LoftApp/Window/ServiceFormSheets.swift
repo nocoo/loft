@@ -375,10 +375,11 @@ private extension AddServiceSheetView {
             isSaving = false
             switch result {
             case .success:
+                iconState.finishSubmission(iconSubmission, succeeded: true, viewModel: viewModel)
                 selectedServiceID = svc.id
                 dismiss()
             case let .failure(err):
-                iconState.cleanupCreatedFile(iconSubmission, viewModel: viewModel)
+                iconState.finishSubmission(iconSubmission, succeeded: false, viewModel: viewModel)
                 localError = err.message
             }
         }

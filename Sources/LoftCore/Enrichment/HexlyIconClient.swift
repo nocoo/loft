@@ -389,13 +389,12 @@ public struct HexlyIconClient: HexlyIconFetching {
         let safeSlug = ConfigPaths.sanitizeFilename(targetSlug)
         let filename = "\(safeSlug)-\(payload.sha256Prefix).\(payload.fileExtension)"
         let fileURL = iconsDir.appendingPathComponent(filename)
-        let existedBefore = FileManager.default.fileExists(atPath: fileURL.path)
         do {
-            try AtomicFileWriter.write(payload.imageData, to: fileURL, permissions: 0o644)
+            let created = try AtomicFileWriter.writeIfAbsent(payload.imageData, to: fileURL, permissions: 0o644)
             return .success(HexlyIconFetchResult(
                 identity: payload.identity,
                 localIconPath: fileURL.path,
-                createdNewFile: !existedBefore
+                createdNewFile: created
             ))
         } catch let err as LoftError {
             return .failure(err)

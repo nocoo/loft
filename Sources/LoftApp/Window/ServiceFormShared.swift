@@ -29,7 +29,7 @@ enum ServiceFormPanels {
 
 struct PreparedIconSubmission {
     let persistedPath: String?
-    let createdManagedFilePath: String?
+    let createdNewManagedFile: Bool
 }
 
 @Observable
@@ -105,22 +105,29 @@ final class ServiceIconPickerState {
     ) -> Result<PreparedIconSubmission, LoftError> {
         invalidate()
         guard let payload = fetchedPayload else {
-            return .success(PreparedIconSubmission(persistedPath: localIconPath, createdManagedFilePath: nil))
+            if let local = localIconPath {
+                viewModel.beginManagedIconSubmission(atPath: local)
+            }
+            return .success(PreparedIconSubmission(persistedPath: localIconPath, createdNewManagedFile: false))
         }
         switch viewModel.persistHexlyIcon(payload, targetSlug: targetSlug) {
         case let .success(saved):
+            viewModel.beginManagedIconSubmission(atPath: saved.localIconPath)
             return .success(PreparedIconSubmission(
                 persistedPath: saved.localIconPath,
-                createdManagedFilePath: saved.createdNewFile ? saved.localIconPath : nil
+                createdNewManagedFile: saved.createdNewFile
             ))
         case let .failure(err):
             return .failure(err)
         }
     }
 
-    func cleanupCreatedFile(_ submission: PreparedIconSubmission, viewModel: LoftViewModel) {
-        guard let created = submission.createdManagedFilePath else { return }
-        viewModel.cleanupUnreferencedManagedIcon(atPath: created)
+    func finishSubmission(_ submission: PreparedIconSubmission, succeeded: Bool, viewModel: LoftViewModel) {
+        guard let path = submission.persistedPath else { return }
+        viewModel.endManagedIconSubmission(
+            atPath: path,
+            cleanupIfCreated: !succeeded && submission.createdNewManagedFile
+        )
     }
 }
 

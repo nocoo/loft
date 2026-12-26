@@ -86,10 +86,12 @@ extension CLIApplication {
         let info = try await resolveServiceAndState(id: id, context: context)
         switch info.report.state {
         case .runningManaged:
-            let out = json
-                ? CLIJSON.encodeEnvelope(command: "start", data: ["id": id, "status": "alreadyRunning"])
-                : "Service '\(id)' is already running.\n"
-            return CLIExecutionResult(exitCode: 0, stdout: out)
+            if info.service.mode != .launchd {
+                let out = json
+                    ? CLIJSON.encodeEnvelope(command: "start", data: ["id": id, "status": "alreadyRunning"])
+                    : "Service '\(id)' is already running.\n"
+                return CLIExecutionResult(exitCode: 0, stdout: out)
+            }
         case .portConflict:
             throw LoftError(code: .portConflict, message: info.report.detail ?? "Expected port conflict.")
         case .ambiguous:
@@ -108,12 +110,14 @@ extension CLIApplication {
 
         if info.service.mode == .launchd {
             let inspector = context.launchdInspector
-            try context.launchAgentManager.start(service: info.service, snapshot: info.launchdSnap) {
+            let started = try context.launchAgentManager.start(service: info.service, snapshot: info.launchdSnap) {
                 inspector.refresh(queryPrintForRunning: false, bypassPlistCache: true)
             }
+            let status = started ? "started" : "alreadyRunning"
+            let text = started ? "Started LaunchAgent '\(id)'.\n" : "Service '\(id)' is already running.\n"
             let out = json
-                ? CLIJSON.encodeEnvelope(command: "start", data: ["id": id, "mode": "launchd", "status": "started"])
-                : "Started LaunchAgent '\(id)'.\n"
+                ? CLIJSON.encodeEnvelope(command: "start", data: ["id": id, "mode": "launchd", "status": status])
+                : text
             return CLIExecutionResult(exitCode: 0, stdout: out)
         }
 

@@ -71,49 +71,23 @@ public struct SafeTerminator: Sendable {
         let plan = try buildPlan(group: group, trees: trees, scope: scope, targetLabel: targetLabel, config: config)
         if dryRun { return .dryRun(plan: plan) }
 
-        var signaledPIDs: [Int32] = []
-        var lockedNodes: [LockedTargetNode] = []
-        for target in plan.orderedNodes {
-            switch evaluateLiveIdentity(target) {
-            case .exitedOrRecycled:
-                continue
-            case let .unverifiedExecutable(pid):
-                throw LoftError(
-                    code: .indeterminate,
-                    message: "Refusing to signal pid \(pid): live executable identity could not be verified."
-                )
-            case .matched:
-                break
-            }
-            lockedNodes.append(target)
-            let rc = signaler.sendSignal(SIGTERM, to: target.pid)
-            if rc == 0 {
-                signaledPIDs.append(target.pid)
-            } else if rc != ESRCH {
-                throw LoftError(
-                    code: .runtimeError,
-                    message: "Failed to send SIGTERM to pid \(target.pid): \(String(cString: strerror(rc)))"
-                )
-            }
-        }
-
+        let (signaledPIDs, lockedNodes) = try sendGracefulSignals(for: plan.orderedNodes)
         let timeoutSec = max(1, min(30, timeoutOverrideSec ?? config.gracefulTimeoutSec))
         let deadlineNs = clock.nowUptimeNs() + UInt64(timeoutSec) * 1_000_000_000
-        var surviving = survivingMatches(in: lockedNodes)
-        while !surviving.isEmpty && clock.nowUptimeNs() < deadlineNs {
-            try await clock.sleep(nanoseconds: pollIntervalNs)
-            surviving = survivingMatches(in: lockedNodes)
-        }
-
-        if surviving.isEmpty {
+        let poll = try await waitForTermination(
+            targets: lockedNodes,
+            deadlineNs: deadlineNs,
+            intervalNs: pollIntervalNs
+        )
+        if poll.surviving.isEmpty {
             if let reassigned = checkPortReassignment(lockedPorts: plan.lockedPorts, lockedNodes: lockedNodes) {
                 return reassigned
             }
             return .stopped(signaledPIDs: signaledPIDs)
         }
 
-        let token = try persistForceToken(targetLabel: targetLabel, scope: scope, surviving: surviving)
-        return .gracefulTimeout(token: token, survivingPIDs: surviving.map(\.pid))
+        let token = try persistForceToken(targetLabel: targetLabel, scope: scope, surviving: poll.surviving)
+        return .gracefulTimeout(token: token, survivingPIDs: poll.surviving.map(\.pid))
     }
 
     public func redeemForceToken(
@@ -153,13 +127,13 @@ public struct SafeTerminator: Sendable {
         }
 
         let deadlineNs = clock.nowUptimeNs() + 1_000_000_000
-        var remaining = survivingMatches(in: targetsToPoll)
-        while !remaining.isEmpty && clock.nowUptimeNs() < deadlineNs {
-            try await clock.sleep(nanoseconds: min(pollIntervalNs, 50_000_000))
-            remaining = survivingMatches(in: targetsToPoll)
-        }
-        if !remaining.isEmpty {
-            return .survivingAfterKill(survivingPIDs: remaining.map(\.pid))
+        let poll = try await waitForTermination(
+            targets: targetsToPoll,
+            deadlineNs: deadlineNs,
+            intervalNs: min(pollIntervalNs, 50_000_000)
+        )
+        if !poll.surviving.isEmpty {
+            return .survivingAfterKill(survivingPIDs: poll.surviving.map(\.pid))
         }
         return .killed(killedPIDs: killedPIDs, alreadyExitedPIDs: alreadyExited)
     }
@@ -264,10 +238,6 @@ public struct SafeTerminator: Sendable {
         )
     }
 
-    private func survivingMatches(in targets: [LockedTargetNode]) -> [LockedTargetNode] {
-        targets.filter { matchesLiveIdentity($0) }
-    }
-
     private func checkPortReassignment(lockedPorts: Set<Int>, lockedNodes: [LockedTargetNode]) -> CloseOutcome? {
         guard !lockedPorts.isEmpty else { return nil }
         let lockedPIDs = Set(lockedNodes.map(\.pid))
@@ -347,8 +317,69 @@ private extension SafeTerminator {
         return live.executablePath == nil ? .matched : .unverifiedExecutable(pid: target.pid)
     }
 
-    func matchesLiveIdentity(_ target: LockedTargetNode) -> Bool {
-        if case .matched = evaluateLiveIdentity(target) { return true }
-        return false
+    func sendGracefulSignals(
+        for targets: [LockedTargetNode]
+    ) throws -> (signaledPIDs: [Int32], lockedNodes: [LockedTargetNode]) {
+        var signaledPIDs: [Int32] = []
+        var lockedNodes: [LockedTargetNode] = []
+        for target in targets {
+            switch evaluateLiveIdentity(target) {
+            case .exitedOrRecycled:
+                continue
+            case let .unverifiedExecutable(pid):
+                throw LoftError(
+                    code: .indeterminate,
+                    message: "Refusing to signal pid \(pid): live executable identity could not be verified."
+                )
+            case .matched:
+                break
+            }
+            lockedNodes.append(target)
+            let rc = signaler.sendSignal(SIGTERM, to: target.pid)
+            if rc == 0 {
+                signaledPIDs.append(target.pid)
+            } else if rc != ESRCH {
+                throw LoftError(
+                    code: .runtimeError,
+                    message: "Failed to send SIGTERM to pid \(target.pid): \(String(cString: strerror(rc)))"
+                )
+            }
+        }
+        return (signaledPIDs, lockedNodes)
+    }
+
+    func waitForTermination(
+        targets: [LockedTargetNode],
+        deadlineNs: UInt64,
+        intervalNs: UInt64
+    ) async throws -> (surviving: [LockedTargetNode], unverifiedPIDs: [Int32]) {
+        var poll = inspectSurviving(in: targets)
+        while (!poll.surviving.isEmpty || !poll.unverifiedPIDs.isEmpty) && clock.nowUptimeNs() < deadlineNs {
+            try await clock.sleep(nanoseconds: intervalNs)
+            poll = inspectSurviving(in: targets)
+        }
+        if !poll.unverifiedPIDs.isEmpty {
+            throw LoftError(
+                code: .indeterminate,
+                message: "Cannot confirm exit for pid(s) \(poll.unverifiedPIDs): executable identity unverified."
+            )
+        }
+        return poll
+    }
+
+    func inspectSurviving(in targets: [LockedTargetNode]) -> (surviving: [LockedTargetNode], unverifiedPIDs: [Int32]) {
+        var surviving: [LockedTargetNode] = []
+        var unverified: [Int32] = []
+        for target in targets {
+            switch evaluateLiveIdentity(target) {
+            case .matched:
+                surviving.append(target)
+            case let .unverifiedExecutable(pid):
+                unverified.append(pid)
+            case .exitedOrRecycled:
+                break
+            }
+        }
+        return (surviving, unverified)
     }
 }

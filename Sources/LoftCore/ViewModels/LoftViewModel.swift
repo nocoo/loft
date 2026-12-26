@@ -60,6 +60,7 @@ public final class LoftViewModel {
 
     @ObservationIgnored var cachedPopoverDisplay: (key: PopoverDisplayCacheKey, value: PopoverDisplayData)?
     @ObservationIgnored var cachedServicesState: CachedServicesFileState = .uninitialized
+    @ObservationIgnored var inFlightManagedIconClaims: [String: Int] = [:]
 
     let context: CLIRuntimeContext
 

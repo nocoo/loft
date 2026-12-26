@@ -105,11 +105,12 @@ public struct LaunchAgentManager: Sendable {
         }
     }
 
+    @discardableResult
     public func start(
         service: ServiceDefinition,
         snapshot: LaunchdSnapshot,
         refreshSnapshot: (@Sendable () -> LaunchdSnapshot)? = nil
-    ) throws {
+    ) throws -> Bool {
         try ensureLaunchdMutationAllowed()
         guard service.mode == .launchd, let plistPath = service.launchd.plistPath else {
             throw LoftError(code: .invalidArgs, message: "Service '\(service.id)' is missing a LaunchAgent plistPath.")
@@ -122,15 +123,16 @@ public struct LaunchAgentManager: Sendable {
             try ensureLaunchdAvailable(liveSnap)
             let job = liveSnap.jobsByLabel[label]
             let isLoaded = liveSnap.isLoaded(label: label)
-            if isLoaded && job?.pid != nil { return }
+            if isLoaded && job?.pid != nil { return false }
             if !isLoaded {
                 try runLaunchctl(["bootstrap", domain, plistPath], failurePrefix: "launchctl bootstrap")
                 if !service.launchd.runAtLoad {
                     try runLaunchctl(["kickstart", target], failurePrefix: "launchctl kickstart")
                 }
-                return
+                return true
             }
             try runLaunchctl(["kickstart", target], failurePrefix: "launchctl kickstart")
+            return true
         }
     }
 

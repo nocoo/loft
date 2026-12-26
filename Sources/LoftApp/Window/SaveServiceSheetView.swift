@@ -261,11 +261,12 @@ private extension SaveServiceSheetView {
             isSaving = false
             switch result {
             case .success:
+                iconState.finishSubmission(iconSubmission, succeeded: true, viewModel: viewModel)
                 onDirtyChange?(false)
                 onSaved?(trimmedID)
                 closeForm()
             case let .failure(err):
-                iconState.cleanupCreatedFile(iconSubmission, viewModel: viewModel)
+                iconState.finishSubmission(iconSubmission, succeeded: false, viewModel: viewModel)
                 localError = err.message
             }
         }

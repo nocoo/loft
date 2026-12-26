@@ -57,11 +57,30 @@ extension LoftViewModel {
         )
     }
 
+    public func beginManagedIconSubmission(atPath path: String) {
+        let canonical = ServiceMatcher.canonicalPath(path)
+        inFlightManagedIconClaims[canonical, default: 0] += 1
+    }
+
+    public func endManagedIconSubmission(atPath path: String, cleanupIfCreated: Bool) {
+        let canonical = ServiceMatcher.canonicalPath(path)
+        let remaining = max(0, (inFlightManagedIconClaims[canonical] ?? 1) - 1)
+        if remaining == 0 {
+            inFlightManagedIconClaims.removeValue(forKey: canonical)
+        } else {
+            inFlightManagedIconClaims[canonical] = remaining
+        }
+        if cleanupIfCreated && remaining == 0 {
+            cleanupUnreferencedManagedIcon(atPath: path)
+        }
+    }
+
     public func cleanupUnreferencedManagedIcon(atPath path: String) {
         let canonicalIconsDir = ServiceMatcher.canonicalPath(context.paths.iconsDir.path)
         let prefix = canonicalIconsDir.hasSuffix("/") ? canonicalIconsDir : "\(canonicalIconsDir)/"
         let canonicalTarget = ServiceMatcher.canonicalPath(path)
-        guard canonicalTarget.hasPrefix(prefix) else { return }
+        guard canonicalTarget.hasPrefix(prefix),
+              (inFlightManagedIconClaims[canonicalTarget] ?? 0) == 0 else { return }
         try? context.serviceStore.withLockedRead { registry in
             let isReferenced: (ServiceDefinition) -> Bool = { svc in
                 guard let logo = svc.logoPath else { return false }

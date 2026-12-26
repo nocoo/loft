@@ -57,11 +57,36 @@ public final class FileLock: @unchecked Sendable {
 
 public enum AtomicFileWriter {
     public static func write(_ data: Data, to destination: URL, permissions: mode_t? = nil) throws {
+        let tmp = try stageTempFile(data, near: destination, permissions: permissions ?? 0o644)
+        if rename(tmp.path, destination.path) != 0 {
+            _ = unlink(tmp.path)
+            throw LoftError(
+                code: .runtimeError,
+                message: "Atomic rename failed for '\(destination.path)': \(String(cString: strerror(errno)))"
+            )
+        }
+    }
+
+    public static func writeIfAbsent(_ data: Data, to destination: URL, permissions: mode_t? = nil) throws -> Bool {
+        let tmp = try stageTempFile(data, near: destination, permissions: permissions ?? 0o644)
+        defer { _ = unlink(tmp.path) }
+        if Darwin.link(tmp.path, destination.path) == 0 {
+            return true
+        }
+        if errno == EEXIST {
+            return false
+        }
+        throw LoftError(
+            code: .runtimeError,
+            message: "Atomic publish failed for '\(destination.path)': \(String(cString: strerror(errno)))"
+        )
+    }
+
+    private static func stageTempFile(_ data: Data, near destination: URL, permissions: mode_t) throws -> URL {
         let dir = destination.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let tmp = dir.appendingPathComponent(".\(destination.lastPathComponent).tmp.\(UUID().uuidString)")
-        let mode: mode_t = permissions ?? 0o644
-        let fd = open(tmp.path, O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, mode)
+        let fd = open(tmp.path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, permissions)
         guard fd >= 0 else {
             throw LoftError(
                 code: .runtimeError,
@@ -70,15 +95,18 @@ public enum AtomicFileWriter {
         }
         var closed = false
         defer {
-            if !closed { _ = close(fd) }
+            if !closed {
+                _ = close(fd)
+                _ = unlink(tmp.path)
+            }
         }
-
         try data.withUnsafeBytes { rawBuffer in
             guard let base = rawBuffer.baseAddress else { return }
             var offset = 0
             while offset < rawBuffer.count {
                 let written = Darwin.write(fd, base.advanced(by: offset), rawBuffer.count - offset)
                 if written < 0 {
+                    if errno == EINTR { continue }
                     throw LoftError(
                         code: .runtimeError,
                         message: "Write failed for '\(tmp.path)': \(String(cString: strerror(errno)))"
@@ -87,7 +115,6 @@ public enum AtomicFileWriter {
                 offset += written
             }
         }
-
         if fsync(fd) != 0 {
             throw LoftError(
                 code: .runtimeError,
@@ -96,13 +123,6 @@ public enum AtomicFileWriter {
         }
         _ = close(fd)
         closed = true
-
-        if rename(tmp.path, destination.path) != 0 {
-            _ = unlink(tmp.path)
-            throw LoftError(
-                code: .runtimeError,
-                message: "Atomic rename failed for '\(destination.path)': \(String(cString: strerror(errno)))"
-            )
-        }
+        return tmp
     }
 }
