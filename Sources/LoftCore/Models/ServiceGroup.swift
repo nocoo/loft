@@ -165,8 +165,10 @@ public struct ServiceGroup: Sendable, Codable, Equatable, Identifiable {
            systemLabelPrefixes.contains(where: { label.hasPrefix($0) }) {
             return true
         }
-        if let exe = tree.root.executablePath,
-           systemExecPrefixes.contains(where: { exe.hasPrefix($0) }) {
+        let candidatePaths = [tree.root.executablePath, tree.root.executableVnode?.regionPath].compactMap { $0 }
+        if candidatePaths.contains(where: {
+            PathString.matchesAnyPrefixCaseInsensitive($0, prefixes: systemExecPrefixes)
+        }) {
             return true
         }
         return false

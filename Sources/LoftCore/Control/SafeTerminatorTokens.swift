@@ -6,6 +6,7 @@ public struct LiveProcessIdentity: Sendable, Equatable {
     public let startTimeEpochUs: Int64
     public let uid: UInt32
     public let executablePath: String?
+    public let executableVnode: ExecutableVnodeIdentity?
     public let listeningPorts: Set<Int>
 
     public init(
@@ -13,12 +14,14 @@ public struct LiveProcessIdentity: Sendable, Equatable {
         startTimeEpochUs: Int64,
         uid: UInt32,
         executablePath: String?,
+        executableVnode: ExecutableVnodeIdentity? = nil,
         listeningPorts: Set<Int> = []
     ) {
         self.pid = pid
         self.startTimeEpochUs = startTimeEpochUs
         self.uid = uid
         self.executablePath = executablePath
+        self.executableVnode = executableVnode
         self.listeningPorts = listeningPorts
     }
 }
@@ -70,6 +73,7 @@ public struct LockedTargetNode: Sendable, Codable, Equatable {
     public let startTimeEpochUs: Int64
     public let uid: UInt32
     public let executablePath: String?
+    public let executableVnode: ExecutableVnodeIdentity?
     public let listeningPorts: [Int]
     public let name: String
 
@@ -78,6 +82,7 @@ public struct LockedTargetNode: Sendable, Codable, Equatable {
         startTimeEpochUs: Int64,
         uid: UInt32,
         executablePath: String?,
+        executableVnode: ExecutableVnodeIdentity? = nil,
         listeningPorts: [Int],
         name: String
     ) {
@@ -85,6 +90,7 @@ public struct LockedTargetNode: Sendable, Codable, Equatable {
         self.startTimeEpochUs = startTimeEpochUs
         self.uid = uid
         self.executablePath = executablePath
+        self.executableVnode = executableVnode
         self.listeningPorts = listeningPorts
         self.name = name
     }

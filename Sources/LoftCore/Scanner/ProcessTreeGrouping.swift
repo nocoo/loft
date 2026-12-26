@@ -70,6 +70,7 @@ extension BuildContext {
             startTimeEpochUs: raw.startTimeEpochUs,
             name: raw.comm.isEmpty ? fallbackName : raw.comm,
             executablePath: raw.executablePath,
+            executableVnode: raw.executableVnode,
             arguments: raw.arguments,
             commandLine: raw.commandLine,
             cwd: raw.cwd,
@@ -275,8 +276,10 @@ extension BuildContext {
         if (project?.isOwnProject ?? false) || hasCaddyMatch || isInteractiveOrigin {
             return .dev
         }
-        if let exe = tree.root.executablePath,
-           ProcessTreeBuilder.systemPathPrefixes.contains(where: { exe.hasPrefix($0) }) {
+        let rootPaths = [tree.root.executablePath, tree.root.executableVnode?.regionPath].compactMap { $0 }
+        if rootPaths.contains(where: {
+            PathString.matchesAnyPrefixCaseInsensitive($0, prefixes: ProcessTreeBuilder.systemPathPrefixes)
+        }) {
             return .otherPorts
         }
         if tree.origin.kind == .orphan { return .dev }
@@ -456,40 +459,27 @@ extension BuildContext {
         launchdJob: LaunchdJobInfo?,
         context: RoleResolutionContext
     ) -> NodeBoundaryRole {
-        let baseName = executableBaseName(proc).lowercased()
-        if proc.pid == context.selfPID || baseName == "loftapp" { return .selfSupervisor }
+        let candidatePaths = [proc.executablePath, proc.executableVnode?.regionPath].compactMap { $0 }
+        let basenames = candidateBasenames(proc: proc, candidatePaths: candidatePaths)
+        if proc.pid == context.selfPID || basenames.contains("loftapp") { return .selfSupervisor }
         if context.managedRootPIDs.contains(proc.pid) { return .managedServiceRoot }
         if let job = launchdJob, !job.isApplicationGUI, context.registeredLaunchdLabels.contains(job.label) {
             return .nonGuiLaunchdJobRoot
         }
-        let isLauncher = context.launcherNames.contains(baseName)
-            || matchesAppBundleName(proc.executablePath, in: context.launcherNames)
-        if isLauncher && !shellNames.contains(baseName) {
-            return .launcherHost
-        }
+        let nonShellLauncher = basenames.contains { context.launcherNames.contains($0) && !shellNames.contains($0) }
+            || candidatePaths.contains { PathString.matchesAppBundleName($0, in: context.launcherNames) }
+        if nonShellLauncher { return .launcherHost }
         if let job = launchdJob, !job.isApplicationGUI { return .nonGuiLaunchdJobRoot }
-        if isLauncher { return .launcherHost }
-        if let exe = proc.executablePath,
-           exe.contains(".app/Contents/MacOS/"),
-           !exe.contains(".framework/"),
-           !exe.hasSuffix("/Python.app/Contents/MacOS/Python") {
-            return .nonLauncherAppBundle
-        }
+        if basenames.contains(where: { context.launcherNames.contains($0) }) { return .launcherHost }
+        if candidatePaths.contains(where: PathString.isAppBundleExecutable) { return .nonLauncherAppBundle }
         if let job = launchdJob, job.isApplicationGUI { return .nonLauncherAppBundle }
         return .normal
     }
 
-    static func executableBaseName(_ proc: RawProcessInfo) -> String {
-        if let exe = proc.executablePath {
-            let name = PathString.lastComponent(exe)
-            if !name.isEmpty { return name }
-        }
-        return proc.comm.hasPrefix("-") ? String(proc.comm.dropFirst()) : proc.comm
-    }
-
-    static func matchesAppBundleName(_ exePath: String?, in names: Set<String>) -> Bool {
-        guard let exePath, let range = exePath.range(of: ".app/") else { return false }
-        let appName = PathString.lastComponent(String(exePath[..<range.lowerBound])).lowercased()
-        return names.contains(appName)
+    private static func candidateBasenames(proc: RawProcessInfo, candidatePaths: [String]) -> [String] {
+        var names = candidatePaths.map { PathString.lastComponent($0).lowercased() }.filter { !$0.isEmpty }
+        let comm = proc.comm.hasPrefix("-") ? String(proc.comm.dropFirst()) : proc.comm
+        if !comm.isEmpty { names.append(comm.lowercased()) }
+        return names
     }
 }

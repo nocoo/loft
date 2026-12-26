@@ -2,6 +2,11 @@ import Darwin
 import Foundation
 
 extension DarwinProcessScanner {
+    struct ResolvedExecutable {
+        let path: String?
+        let vnode: ExecutableVnodeIdentity?
+    }
+
     struct SocketScanOutput {
         var socketsByPID: [Int32: [ListeningSocket]] = [:]
         var uninspectedPIDs: Set<Int32> = []
@@ -12,39 +17,129 @@ extension DarwinProcessScanner {
     private static let maxTemporaryFDCount = 262_144
 
     func readArguments(pid: Int32, scratch: inout [UInt8]) -> [String] {
+        readProcargs2Details(pid: pid, scratch: &scratch).arguments
+    }
+
+    func readProcargs2Details(pid: Int32, scratch: inout [UInt8]) -> ParsedProcargs2 {
         var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
         var actualSize = scratch.count
         let rc = scratch.withUnsafeMutableBytes { sysctl(&mib, 3, $0.baseAddress, &actualSize, nil, 0) }
+        let nearLimit = rc == 0 && actualSize >= max(0, scratch.count - 16)
         if rc == 0, actualSize > 0, actualSize < scratch.count {
             let parsed = scratch.withUnsafeBytes {
-                Self.parseKernProcargs2(bytes: UnsafeRawBufferPointer(rebasing: $0[0..<actualSize]))
+                Self.parseKernProcargs2Details(bytes: UnsafeRawBufferPointer(rebasing: $0[0..<actualSize]))
             }
-            if !parsed.isEmpty { return parsed }
+            if Self.shouldAcceptInitialProcargs2(
+                parsed: parsed,
+                actualSize: actualSize,
+                bufferCapacity: scratch.count
+            ) {
+                return parsed
+            }
         }
-        let nearLimit = rc == 0 && actualSize >= max(0, scratch.count - 16)
-        guard (rc != 0 && errno == ENOMEM) || nearLimit else { return [] }
-        return readArgumentsExact(mib: &mib, scratch: &scratch)
+        guard (rc != 0 && errno == ENOMEM) || nearLimit else {
+            return ParsedProcargs2(execPath: nil, arguments: [])
+        }
+        return readProcargs2Exact(mib: &mib, scratch: &scratch)
     }
 
-    private func readArgumentsExact(mib: inout [Int32], scratch: inout [UInt8]) -> [String] {
+    static func shouldAcceptInitialProcargs2(
+        parsed: ParsedProcargs2,
+        actualSize: Int,
+        bufferCapacity: Int
+    ) -> Bool {
+        if !parsed.arguments.isEmpty { return true }
+        let nearLimit = actualSize >= max(0, bufferCapacity - 16)
+        return !nearLimit && parsed.execPath != nil
+    }
+
+    private func readProcargs2Exact(mib: inout [Int32], scratch: inout [UInt8]) -> ParsedProcargs2 {
         var needed = 0
-        guard sysctl(&mib, 3, nil, &needed, nil, 0) == 0, needed > 0 else { return [] }
+        guard sysctl(&mib, 3, nil, &needed, nil, 0) == 0, needed > 0 else {
+            return ParsedProcargs2(execPath: nil, arguments: [])
+        }
         let targetCap = min(max(needed + 1024, scratch.count * 2), 1_048_576)
         if targetCap <= 65_536 {
             scratch = [UInt8](repeating: 0, count: targetCap)
-            return readAndParseArgs(mib: &mib, buffer: &scratch)
+            return readAndParseProcargs2(mib: &mib, buffer: &scratch)
         }
         var large = [UInt8](repeating: 0, count: targetCap)
-        return readAndParseArgs(mib: &mib, buffer: &large)
+        return readAndParseProcargs2(mib: &mib, buffer: &large)
     }
 
-    private func readAndParseArgs(mib: inout [Int32], buffer: inout [UInt8]) -> [String] {
+    private func readAndParseProcargs2(mib: inout [Int32], buffer: inout [UInt8]) -> ParsedProcargs2 {
         var actualSize = buffer.count
         let rc = buffer.withUnsafeMutableBytes { sysctl(&mib, 3, $0.baseAddress, &actualSize, nil, 0) }
-        guard rc == 0, actualSize > 0, actualSize <= buffer.count else { return [] }
-        return buffer.withUnsafeBytes {
-            Self.parseKernProcargs2(bytes: UnsafeRawBufferPointer(rebasing: $0[0..<actualSize]))
+        guard rc == 0, actualSize > 0, actualSize <= buffer.count else {
+            return ParsedProcargs2(execPath: nil, arguments: [])
         }
+        return buffer.withUnsafeBytes {
+            Self.parseKernProcargs2Details(bytes: UnsafeRawBufferPointer(rebasing: $0[0..<actualSize]))
+        }
+    }
+
+    func readExecutableRegionVnode(pid: Int32) -> ExecutableVnodeIdentity? {
+        var info = proc_regionwithpathinfo()
+        let expected = Int32(MemoryLayout<proc_regionwithpathinfo>.stride)
+        let rc = proc_pidinfo(pid, PROC_PIDREGIONPATHINFO, 0, &info, expected)
+        guard rc == expected else { return nil }
+        let viType = info.prp_vip.vip_vi.vi_type
+        let prot = info.prp_prinfo.pri_protection
+        let st = info.prp_vip.vip_vi.vi_stat
+        guard viType == UInt32(VREG.rawValue), (prot & UInt32(VM_PROT_EXECUTE)) != 0, st.vst_ino != 0 else {
+            return nil
+        }
+        let rawPath = Self.extractCString(from: info.prp_vip.vip_path)
+        return ExecutableVnodeIdentity(
+            device: st.vst_dev,
+            inode: st.vst_ino,
+            ownerUID: st.vst_uid,
+            linkCount: UInt32(st.vst_nlink),
+            regionPath: rawPath.isEmpty ? nil : rawPath
+        )
+    }
+
+    func readUnlinkedExecutable(pid: Int32, argScratch: inout [UInt8]) -> ResolvedExecutable {
+        guard let vnode = readExecutableRegionVnode(pid: pid), vnode.isUnlinked else {
+            return ResolvedExecutable(path: nil, vnode: nil)
+        }
+        if let direct = Self.resolveUnlinkedExecutablePath(vnode: vnode, execPath: nil) {
+            return ResolvedExecutable(path: direct, vnode: vnode)
+        }
+        let execPath = readProcargs2Details(pid: pid, scratch: &argScratch).execPath
+        guard let rechecked = readExecutableRegionVnode(pid: pid),
+              rechecked.isUnlinked,
+              rechecked.device == vnode.device,
+              rechecked.inode == vnode.inode,
+              rechecked.ownerUID == vnode.ownerUID else {
+            return ResolvedExecutable(path: nil, vnode: nil)
+        }
+        let resolved = Self.resolveUnlinkedExecutablePath(vnode: rechecked, execPath: execPath)
+        return ResolvedExecutable(path: resolved, vnode: rechecked)
+    }
+
+    static func resolveUnlinkedExecutablePath(
+        vnode: ExecutableVnodeIdentity,
+        execPath: String?
+    ) -> String? {
+        guard vnode.isUnlinked, vnode.inode != 0 else { return nil }
+        guard let region = vnode.regionPath,
+              let normalizedRegion = PathString.normalizeAbsolutePOSIXPath(region),
+              normalizedRegion != "/" else {
+            return nil
+        }
+        if PathString.hasDirectoryComponent(normalizedRegion) {
+            return normalizedRegion
+        }
+        guard let execPath,
+              let normalizedExec = PathString.normalizeAbsolutePOSIXPath(execPath),
+              PathString.hasDirectoryComponent(normalizedExec) else {
+            return nil
+        }
+        let regionBase = PathString.lastComponent(normalizedRegion).lowercased()
+        let execBase = PathString.lastComponent(normalizedExec).lowercased()
+        guard !regionBase.isEmpty, regionBase == execBase else { return nil }
+        return normalizedExec
     }
 
     func readWorkingDirectory(pid: Int32) -> String? {

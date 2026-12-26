@@ -11,6 +11,30 @@ public struct ProcessIdentity: Sendable, Codable, Equatable, Hashable {
     }
 }
 
+public struct ExecutableVnodeIdentity: Sendable, Codable, Equatable, Hashable {
+    public let device: UInt32
+    public let inode: UInt64
+    public let ownerUID: UInt32
+    public let linkCount: UInt32
+    public let regionPath: String?
+
+    public var isUnlinked: Bool { linkCount == 0 }
+
+    public init(
+        device: UInt32,
+        inode: UInt64,
+        ownerUID: UInt32,
+        linkCount: UInt32,
+        regionPath: String? = nil
+    ) {
+        self.device = device
+        self.inode = inode
+        self.ownerUID = ownerUID
+        self.linkCount = linkCount
+        self.regionPath = regionPath
+    }
+}
+
 public struct ListeningSocket: Sendable, Codable, Equatable, Hashable {
     public let port: Int
     public let addresses: [String]
@@ -44,6 +68,7 @@ public struct RawProcessInfo: Sendable, Codable, Equatable {
     public let comm: String
     public let startTimeEpochUs: Int64
     public var executablePath: String?
+    public var executableVnode: ExecutableVnodeIdentity?
     public var arguments: [String]
     public var cwd: String?
     public var footprintBytes: UInt64?
@@ -71,6 +96,7 @@ public struct RawProcessInfo: Sendable, Codable, Equatable {
         comm: String,
         startTimeEpochUs: Int64,
         executablePath: String? = nil,
+        executableVnode: ExecutableVnodeIdentity? = nil,
         arguments: [String] = [],
         cwd: String? = nil,
         footprintBytes: UInt64? = nil,
@@ -86,6 +112,7 @@ public struct RawProcessInfo: Sendable, Codable, Equatable {
         self.comm = comm
         self.startTimeEpochUs = startTimeEpochUs
         self.executablePath = executablePath
+        self.executableVnode = executableVnode
         self.arguments = arguments
         self.cwd = cwd
         self.footprintBytes = footprintBytes
@@ -172,6 +199,7 @@ public struct ProcessNode: Sendable, Codable, Equatable, Identifiable {
     public let startTimeEpochUs: Int64
     public let name: String
     public let executablePath: String?
+    public let executableVnode: ExecutableVnodeIdentity?
     public let arguments: [String]
     public let commandLine: String
     public let cwd: String?
@@ -190,6 +218,7 @@ public struct ProcessNode: Sendable, Codable, Equatable, Identifiable {
         startTimeEpochUs: Int64,
         name: String,
         executablePath: String?,
+        executableVnode: ExecutableVnodeIdentity? = nil,
         arguments: [String] = [],
         commandLine: String,
         cwd: String?,
@@ -207,6 +236,7 @@ public struct ProcessNode: Sendable, Codable, Equatable, Identifiable {
         self.startTimeEpochUs = startTimeEpochUs
         self.name = name
         self.executablePath = executablePath
+        self.executableVnode = executableVnode
         self.arguments = arguments
         self.commandLine = commandLine
         self.cwd = cwd
@@ -346,6 +376,49 @@ public enum PathString {
             return String(slice[slice.index(after: slash)..<end])
         }
         return String(slice)
+    }
+
+    public static func normalizeAbsolutePOSIXPath(_ path: String) -> String? {
+        guard path.hasPrefix("/") else { return nil }
+        var components: [Substring] = []
+        for part in path.split(separator: "/", omittingEmptySubsequences: true) {
+            if part == "." { continue }
+            if part == ".." {
+                if !components.isEmpty { components.removeLast() }
+            } else {
+                components.append(part)
+            }
+        }
+        return components.isEmpty ? "/" : "/" + components.joined(separator: "/")
+    }
+
+    public static func hasDirectoryComponent(_ normalizedPath: String) -> Bool {
+        normalizedPath.hasPrefix("/") && normalizedPath.dropFirst().contains("/")
+    }
+
+    public static func matchesAnyPrefixCaseInsensitive(_ path: String, prefixes: [String]) -> Bool {
+        let normalized = normalizeAbsolutePOSIXPath(path) ?? path
+        let rawLower = path.lowercased()
+        let normLower = normalized.lowercased()
+        return prefixes.contains { prefix in
+            let lowPrefix = prefix.lowercased()
+            return rawLower.hasPrefix(lowPrefix) || normLower.hasPrefix(lowPrefix)
+        }
+    }
+
+    public static func isAppBundleExecutable(_ exePath: String) -> Bool {
+        let normalized = (normalizeAbsolutePOSIXPath(exePath) ?? exePath).lowercased()
+        return normalized.contains(".app/contents/macos/")
+            && !normalized.contains(".framework/")
+            && !normalized.hasSuffix("/python.app/contents/macos/python")
+    }
+
+    public static func matchesAppBundleName(_ exePath: String?, in names: Set<String>) -> Bool {
+        guard let exePath else { return false }
+        let normalized = (normalizeAbsolutePOSIXPath(exePath) ?? exePath).lowercased()
+        guard let range = normalized.range(of: ".app/") else { return false }
+        let appName = lastComponent(String(normalized[..<range.lowerBound]))
+        return !appName.isEmpty && names.contains(appName)
     }
 }
 

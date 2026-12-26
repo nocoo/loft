@@ -94,12 +94,16 @@ public struct SafeTerminator: Sendable {
         tokenId: String,
         expectedTargetLabel: String? = nil
     ) async throws -> ForceRedeemOutcome {
+        guard currentUID != 0 else {
+            throw LoftError(code: .targetProtected, message: "Refusing process termination as root user (uid 0).")
+        }
         let token = try claimForceToken(tokenId: tokenId, expectedTargetLabel: expectedTargetLabel)
         var killedPIDs: [Int32] = []
         var alreadyExited: [Int32] = []
         var targetsToPoll: [LockedTargetNode] = []
 
         for target in token.survivingInstances {
+            try validateForceTokenTarget(target)
             switch evaluateLiveIdentity(target) {
             case .exitedOrRecycled:
                 alreadyExited.append(target.pid)
@@ -197,6 +201,10 @@ public struct SafeTerminator: Sendable {
         throw LoftError(code: .notFound, message: "PID \(pid) does not belong to target '\(targetLabel)'.")
     }
 
+    public static func isSystemBinaryPath(_ path: String) -> Bool {
+        PathString.matchesAnyPrefixCaseInsensitive(path, prefixes: systemBinaryPrefixes)
+    }
+
     private func validateNodeProtection(node: ProcessNode, protectAppsAndSystem: Bool) throws {
         if node.uid != currentUID {
             throw LoftError(code: .targetProtected, message: "PID \(node.pid) is owned by another UID.")
@@ -208,14 +216,50 @@ public struct SafeTerminator: Sendable {
             throw LoftError(code: .targetProtected, message: "PID \(node.pid) (\(node.name)) is a protected app/host.")
         }
         if protectAppsAndSystem {
-            if node.role == .nonGuiLaunchdJobRoot {
-                throw LoftError(code: .targetProtected, message: "PID \(node.pid) is managed by LaunchAgent.")
-            }
-            guard let exe = node.executablePath, !exe.isEmpty else {
+            try validateProtectedExecutable(node: node)
+        }
+    }
+
+    private func validateProtectedExecutable(node: ProcessNode) throws {
+        if node.role == .nonGuiLaunchdJobRoot {
+            throw LoftError(code: .targetProtected, message: "PID \(node.pid) is managed by LaunchAgent.")
+        }
+        guard let exe = node.executablePath, exe.hasPrefix("/") else {
+            throw LoftError(code: .targetProtected, message: "PID \(node.pid) has unverified executable path.")
+        }
+        if let vnode = node.executableVnode {
+            guard vnode.isUnlinked, vnode.inode != 0, vnode.ownerUID == currentUID else {
                 throw LoftError(code: .targetProtected, message: "PID \(node.pid) has unverified executable path.")
             }
-            if Self.systemBinaryPrefixes.contains(where: { exe.hasPrefix($0) }) {
-                throw LoftError(code: .targetProtected, message: "PID \(node.pid) runs a protected system binary.")
+            if let regionPath = vnode.regionPath {
+                if Self.isSystemBinaryPath(regionPath) {
+                    throw LoftError(code: .targetProtected, message: "PID \(node.pid) runs a protected system binary.")
+                }
+                if PathString.isAppBundleExecutable(regionPath) {
+                    let msg = "PID \(node.pid) (\(node.name)) is a protected app/host."
+                    throw LoftError(code: .targetProtected, message: msg)
+                }
+            }
+        }
+        if Self.isSystemBinaryPath(exe) {
+            throw LoftError(code: .targetProtected, message: "PID \(node.pid) runs a protected system binary.")
+        }
+    }
+
+    private func validateForceTokenTarget(_ target: LockedTargetNode) throws {
+        guard target.uid == currentUID, target.pid > 1, target.pid != selfPID else {
+            throw LoftError(code: .targetProtected, message: "Refusing SIGKILL for protected target pid \(target.pid).")
+        }
+        let candidatePaths = [target.executablePath, target.executableVnode?.regionPath].compactMap { $0 }
+        if candidatePaths.contains(where: PathString.isAppBundleExecutable) {
+            throw LoftError(code: .targetProtected, message: "Refusing SIGKILL for protected app pid \(target.pid).")
+        }
+        if let vnode = target.executableVnode {
+            guard vnode.isUnlinked, vnode.inode != 0, vnode.ownerUID == currentUID else {
+                throw LoftError(code: .targetProtected, message: "PID \(target.pid) has unverified executable path.")
+            }
+            if candidatePaths.contains(where: Self.isSystemBinaryPath) {
+                throw LoftError(code: .targetProtected, message: "PID \(target.pid) runs a protected system binary.")
             }
         }
     }
@@ -233,6 +277,7 @@ public struct SafeTerminator: Sendable {
             startTimeEpochUs: node.startTimeEpochUs,
             uid: node.uid,
             executablePath: node.executablePath,
+            executableVnode: node.executableVnode,
             listeningPorts: node.listeningSockets.map(\.port),
             name: node.name
         )
@@ -301,7 +346,7 @@ public struct SafeTerminator: Sendable {
 
 private extension SafeTerminator {
     enum LiveIdentityStatus {
-        case matched
+        case matched(upgradedVnode: ExecutableVnodeIdentity?)
         case exitedOrRecycled
         case unverifiedExecutable(pid: Int32)
     }
@@ -311,10 +356,54 @@ private extension SafeTerminator {
         guard live.startTimeEpochUs == target.startTimeEpochUs, live.uid == target.uid else {
             return .exitedOrRecycled
         }
-        if let expectedExe = target.executablePath {
-            return live.executablePath == expectedExe ? .matched : .unverifiedExecutable(pid: target.pid)
+        guard matchesLiveExecutable(target: target, live: live) else {
+            return .unverifiedExecutable(pid: target.pid)
         }
-        return live.executablePath == nil ? .matched : .unverifiedExecutable(pid: target.pid)
+        return .matched(upgradedVnode: target.executableVnode ?? live.executableVnode)
+    }
+
+    func isSafeLiveUnlinkedVnode(_ vnode: ExecutableVnodeIdentity, expectedUID: UInt32) -> Bool {
+        guard vnode.isUnlinked, vnode.inode != 0, vnode.ownerUID == expectedUID else { return false }
+        if let region = vnode.regionPath,
+           Self.isSystemBinaryPath(region) || PathString.isAppBundleExecutable(region) {
+            return false
+        }
+        return true
+    }
+
+    func matchesLiveExecutable(target: LockedTargetNode, live: LiveProcessIdentity) -> Bool {
+        if let expectedVnode = target.executableVnode {
+            guard expectedVnode.isUnlinked,
+                  expectedVnode.inode != 0,
+                  let liveVnode = live.executableVnode,
+                  isSafeLiveUnlinkedVnode(liveVnode, expectedUID: expectedVnode.ownerUID),
+                  liveVnode.device == expectedVnode.device,
+                  liveVnode.inode == expectedVnode.inode else {
+                return false
+            }
+            return live.executablePath == target.executablePath
+        }
+        if let expectedExe = target.executablePath {
+            if let liveVnode = live.executableVnode,
+               !isSafeLiveUnlinkedVnode(liveVnode, expectedUID: target.uid) {
+                return false
+            }
+            return live.executablePath == expectedExe
+        }
+        return live.executablePath == nil && live.executableVnode == nil
+    }
+
+    func upgradedTarget(_ target: LockedTargetNode, vnode: ExecutableVnodeIdentity?) -> LockedTargetNode {
+        guard target.executableVnode == nil, let vnode else { return target }
+        return LockedTargetNode(
+            pid: target.pid,
+            startTimeEpochUs: target.startTimeEpochUs,
+            uid: target.uid,
+            executablePath: target.executablePath,
+            executableVnode: vnode,
+            listeningPorts: target.listeningPorts,
+            name: target.name
+        )
     }
 
     func sendGracefulSignals(
@@ -323,6 +412,7 @@ private extension SafeTerminator {
         var signaledPIDs: [Int32] = []
         var lockedNodes: [LockedTargetNode] = []
         for target in targets {
+            let lockedTarget: LockedTargetNode
             switch evaluateLiveIdentity(target) {
             case .exitedOrRecycled:
                 continue
@@ -331,17 +421,17 @@ private extension SafeTerminator {
                     code: .indeterminate,
                     message: "Refusing to signal pid \(pid): live executable identity could not be verified."
                 )
-            case .matched:
-                break
+            case let .matched(upgradedVnode):
+                lockedTarget = upgradedTarget(target, vnode: upgradedVnode)
             }
-            lockedNodes.append(target)
-            let rc = signaler.sendSignal(SIGTERM, to: target.pid)
+            lockedNodes.append(lockedTarget)
+            let rc = signaler.sendSignal(SIGTERM, to: lockedTarget.pid)
             if rc == 0 {
-                signaledPIDs.append(target.pid)
+                signaledPIDs.append(lockedTarget.pid)
             } else if rc != ESRCH {
                 throw LoftError(
                     code: .runtimeError,
-                    message: "Failed to send SIGTERM to pid \(target.pid): \(String(cString: strerror(rc)))"
+                    message: "Failed to send SIGTERM to pid \(lockedTarget.pid): \(String(cString: strerror(rc)))"
                 )
             }
         }
@@ -372,8 +462,8 @@ private extension SafeTerminator {
         var unverified: [Int32] = []
         for target in targets {
             switch evaluateLiveIdentity(target) {
-            case .matched:
-                surviving.append(target)
+            case let .matched(upgradedVnode):
+                surviving.append(upgradedTarget(target, vnode: upgradedVnode))
             case let .unverifiedExecutable(pid):
                 unverified.append(pid)
             case .exitedOrRecycled:
