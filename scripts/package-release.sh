@@ -62,7 +62,7 @@ cleanup() { rm -rf "$TMP_DIR"; }
 trap cleanup EXIT
 
 cd "$PROJECT_DIR"
-swift build -c release "${ARCH_FLAGS[@]}" \
+swift build -c release "${ARCH_FLAGS[@]}" --product LoftApp \
   -Xswiftc -Osize -Xswiftc -gnone -Xswiftc -cross-module-optimization \
   -Xcc -Oz \
   -Xlinker -dead_strip -Xlinker -exported_symbol -Xlinker _main \
@@ -71,7 +71,9 @@ BIN_DIR="$(swift build -c release "${ARCH_FLAGS[@]}" --package-path "$PROJECT_DI
 
 PREBUILT="$TMP_DIR/bins"
 mkdir -p "$PREBUILT"
-cp "$BIN_DIR/LoftApp" "$BIN_DIR/loft" "$PREBUILT/"
+cp "$BIN_DIR/LoftApp" "$PREBUILT/LoftApp"
+xcrun clang -arch arm64 -Oz -mmacosx-version-min=14.0 -Wl,-dead_strip \
+  -o "$PREBUILT/loft" "$SCRIPT_DIR/loft-shim.c"
 strip "$PREBUILT/LoftApp" "$PREBUILT/loft"
 
 bash "$SCRIPT_DIR/build.sh" --prebuilt-dir "$PREBUILT" --sign "$SIGN_IDENTITY"

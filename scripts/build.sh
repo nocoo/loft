@@ -48,31 +48,55 @@ rm -rf "$APP_BUNDLE"
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 
 if [[ -n "$PREBUILT_DIR" ]]; then
-    BIN_DIR="$PREBUILT_DIR"
+    APP_BIN="$PREBUILT_DIR/LoftApp"
+    CLI_BIN="$PREBUILT_DIR/loft"
+    test -f "$APP_BIN" || { echo "ERROR: Missing LoftApp at $APP_BIN" >&2; exit 1; }
+    test -f "$CLI_BIN" || { echo "ERROR: Missing loft at $CLI_BIN" >&2; exit 1; }
+    cp "$APP_BIN" "$MACOS_DIR/LoftApp"
+    cp "$CLI_BIN" "$MACOS_DIR/loft"
 else
-    swift build -c release --arch arm64 \
+    swift build -c release --arch arm64 --product LoftApp \
         -Xswiftc -Osize -Xswiftc -gnone -Xswiftc -cross-module-optimization \
         -Xcc -Oz \
         -Xlinker -dead_strip -Xlinker -exported_symbol -Xlinker _main \
         --package-path "$PROJECT_DIR"
     BIN_DIR="$(swift build -c release --arch arm64 --package-path "$PROJECT_DIR" --show-bin-path)"
-fi
-
-APP_BIN="$BIN_DIR/LoftApp"
-CLI_BIN="$BIN_DIR/loft"
-
-test -f "$APP_BIN" || { echo "ERROR: Missing LoftApp at $APP_BIN" >&2; exit 1; }
-test -f "$CLI_BIN" || { echo "ERROR: Missing loft at $CLI_BIN" >&2; exit 1; }
-
-cp "$APP_BIN" "$MACOS_DIR/LoftApp"
-cp "$CLI_BIN" "$MACOS_DIR/loft"
-chmod +x "$MACOS_DIR/LoftApp" "$MACOS_DIR/loft"
-
-if [[ -z "$PREBUILT_DIR" ]]; then
+    test -f "$BIN_DIR/LoftApp" || { echo "ERROR: Missing LoftApp at $BIN_DIR/LoftApp" >&2; exit 1; }
+    cp "$BIN_DIR/LoftApp" "$MACOS_DIR/LoftApp"
+    xcrun clang -arch arm64 -Oz -mmacosx-version-min=14.0 -Wl,-dead_strip \
+        -o "$MACOS_DIR/loft" "$SCRIPT_DIR/loft-shim.c"
     strip "$MACOS_DIR/LoftApp" "$MACOS_DIR/loft"
 fi
 
+chmod +x "$MACOS_DIR/LoftApp" "$MACOS_DIR/loft"
+
 swift "$SCRIPT_DIR/make-icon.swift" "$RESOURCES_DIR/AppIcon.icns"
+swift - "$RESOURCES_DIR/AppIcon.icns" <<'SWIFT'
+import Foundation
+import ImageIO
+
+let url = URL(fileURLWithPath: CommandLine.arguments[1])
+guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else {
+    fputs("ERROR: Failed to open AppIcon.icns\n", stderr)
+    exit(1)
+}
+let count = CGImageSourceGetCount(src)
+var sizes = Set<Int>()
+for idx in 0..<count {
+    guard let img = CGImageSourceCreateImageAtIndex(src, idx, nil),
+          img.width > 0, img.width == img.height,
+          img.alphaInfo != .none else {
+        fputs("ERROR: Failed to decode valid RGBA ICNS frame \(idx)\n", stderr)
+        exit(1)
+    }
+    sizes.insert(img.width)
+}
+let required: Set<Int> = [16, 32, 64, 128, 256, 512, 1024]
+guard required.isSubset(of: sizes) else {
+    fputs("ERROR: Missing required ICNS sizes (got \(sizes.sorted()))\n", stderr)
+    exit(1)
+}
+SWIFT
 
 VERSION_STR="$(tr -d '[:space:]' < "$PROJECT_DIR/VERSION")"
 CLI_BANNER="$("$MACOS_DIR/loft" --version | tr -d '\r\n')"

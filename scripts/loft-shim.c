@@ -18,8 +18,8 @@ int main(int argc, char *argv[]) {
 
     char resolved_path[PATH_MAX];
     if (realpath(raw_path, resolved_path) == NULL) {
-        strncpy(resolved_path, raw_path, sizeof(resolved_path) - 1);
-        resolved_path[sizeof(resolved_path) - 1] = '\0';
+        fprintf(stderr, "loft: unable to canonicalize '%s': %s\n", raw_path, strerror(errno));
+        return 127;
     }
 
     char dir_buf[PATH_MAX];
@@ -34,7 +34,10 @@ int main(int argc, char *argv[]) {
         return 127;
     }
 
-    setenv("LOFT_CLI_DISPATCH", "1", 1);
+    if (setenv("LOFT_CLI_DISPATCH", "1", 1) != 0) {
+        fprintf(stderr, "loft: failed to configure CLI dispatch: %s\n", strerror(errno));
+        return 127;
+    }
     execv(target_path, argv);
     fprintf(stderr, "loft: failed to launch companion '%s': %s\n", target_path, strerror(errno));
     return 127;

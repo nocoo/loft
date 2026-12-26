@@ -40,7 +40,11 @@ let package = Package(
         ),
         .executableTarget(
             name: "LoftCLI",
-            path: "Sources/LoftCLI"
+            dependencies: ["LoftCore"],
+            path: "Sources/LoftCLI",
+            swiftSettings: [
+                .swiftLanguageMode(.v6)
+            ]
         ),
         .testTarget(
             name: "LoftCoreTests",

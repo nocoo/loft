@@ -178,14 +178,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          swift build -c release --arch arm64 \
+          swift build -c release --arch arm64 --product LoftApp \
             -Xswiftc -Osize -Xswiftc -gnone -Xswiftc -cross-module-optimization \
             -Xcc -Oz \
             -Xlinker -dead_strip -Xlinker -exported_symbol -Xlinker _main
           BIN_DIR="$(swift build -c release --arch arm64 --show-bin-path)"
           mkdir -p b1-bins
           cp "${BIN_DIR}/LoftApp" b1-bins/LoftApp
-          cp "${BIN_DIR}/loft" b1-bins/loft
+          xcrun clang -arch arm64 -Oz -mmacosx-version-min=14.0 -Wl,-dead_strip \
+            -o b1-bins/loft scripts/loft-shim.c
           strip b1-bins/LoftApp b1-bins/loft
           chmod +x b1-bins/LoftApp b1-bins/loft
           app_size=$(stat -f%z b1-bins/LoftApp)

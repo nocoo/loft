@@ -17,7 +17,7 @@ fi
 
 echo "Checking code coverage (lines>=${MIN_LINES}%, functions>=${MIN_FUNCS}%, regions>=${MIN_REGIONS}%)"
 
-EXCLUDE_REGEX='(/Sources/LoftApp/|/Tests/|/\.build/|/Skill/EmbeddedSkill\.swift$|/Sources/LoftCLI/main\.(swift|c)$)'
+EXCLUDE_REGEX='(/Sources/LoftApp/|/Tests/|/\.build/|/Skill/EmbeddedSkill\.swift$|/Sources/LoftCLI/main\.swift$)'
 
 STATS="$(jq -r --arg re "$EXCLUDE_REGEX" '
     [.data[0].files[] | select(.filename | test($re) | not)]

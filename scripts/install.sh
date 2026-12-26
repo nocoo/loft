@@ -94,7 +94,7 @@ if [[ "$SKIP_TESTS" == false ]]; then
 fi
 
 echo "==> Building release binaries..."
-swift build -c release --arch arm64 \
+swift build -c release --arch arm64 --product LoftApp \
   -Xswiftc -Osize -Xswiftc -gnone -Xswiftc -cross-module-optimization \
   -Xcc -Oz \
   -Xlinker -dead_strip -Xlinker -exported_symbol -Xlinker _main
@@ -110,7 +110,9 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
-cp "$BIN_DIR/LoftApp" "$BIN_DIR/loft" "$TMP_B1/"
+cp "$BIN_DIR/LoftApp" "$TMP_B1/LoftApp"
+xcrun clang -arch arm64 -Oz -mmacosx-version-min=14.0 -Wl,-dead_strip \
+  -o "$TMP_B1/loft" "$ROOT_DIR/scripts/loft-shim.c"
 strip "$TMP_B1/LoftApp" "$TMP_B1/loft"
 bash "$ROOT_DIR/scripts/build.sh" --prebuilt-dir "$TMP_B1" --sign "$SIGN_IDENTITY"
 
