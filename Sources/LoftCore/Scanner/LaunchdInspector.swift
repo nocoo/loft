@@ -209,9 +209,7 @@ public final class LaunchdInspector: @unchecked Sendable {
             ? fetchMissingPrintProperties(rows: rows, plistJobs: plistJobs)
             : [:]
         var byPID: [Int32: LaunchdJobInfo] = [:]
-        byPID.reserveCapacity(rows.count)
         var byLabel = plistJobs
-        byLabel.reserveCapacity(rows.count + plistJobs.count)
 
         for row in rows {
             let existing = byLabel[row.label]
