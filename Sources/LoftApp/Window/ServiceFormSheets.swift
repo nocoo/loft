@@ -1,7 +1,6 @@
 import AppKit
 import LoftCore
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct AddServiceSheetView: View {
     @Bindable var viewModel: LoftViewModel
@@ -18,13 +17,8 @@ struct AddServiceSheetView: View {
     @State private var fallbackPorts: [Int] = []
     @State private var mode: ServiceMode = .loft
     @State private var scriptOptions: [ProjectScriptOption] = []
-    @State private var githubRepoText = ""
-    @State private var fetchedIconPayload: HexlyIconPayload?
-    @State private var localCustomIconPath: String?
+    @State private var iconState = ServiceIconPickerState()
     @State private var detectedLocalLogo: LogoDescriptor = .runtimeBadge(.generic)
-    @State private var iconStatusText: String?
-    @State private var isFetchingIcon = false
-    @State private var iconFetchGeneration = 0
     @State private var localError: String?
     @State private var isSaving = false
     @State private var multiTreeGroupToSave: ServiceGroup?
@@ -67,7 +61,7 @@ struct AddServiceSheetView: View {
 
     private var headerSection: some View {
         HStack(alignment: .top, spacing: 12) {
-            PreviewIconView(imageData: fetchedIconPayload?.imageData, fallback: resolvedFallbackLogo, size: 44)
+            PreviewIconView(imageData: iconState.fetchedPayload?.imageData, fallback: resolvedFallbackLogo, size: 44)
             VStack(alignment: .leading, spacing: 3) {
                 Text("Register Managed Service")
                     .font(.system(size: 16.5, weight: .bold))
@@ -86,27 +80,37 @@ struct AddServiceSheetView: View {
         VStack(alignment: .leading, spacing: 11) {
             folderPickerRow
             HStack(spacing: 10) {
-                formField("Service ID (slug)", placeholder: "e.g. raven", text: $serviceID)
-                formField("Display Name", placeholder: "Auto-filled from project", text: Binding(
-                    get: { displayName },
-                    set: { val in
-                        displayName = val
-                        displayNameManuallyEdited = !val.trimmingCharacters(in: .whitespaces).isEmpty
-                    }
-                ))
+                ServiceLabeledField(label: "Service ID (slug)", placeholder: "e.g. raven", text: $serviceID)
+                ServiceLabeledField(
+                    label: "Display Name",
+                    placeholder: "Auto-filled from project",
+                    text: Binding(
+                        get: { displayName },
+                        set: { val in
+                            displayName = val
+                            displayNameManuallyEdited = !val.trimmingCharacters(in: .whitespaces).isEmpty
+                        }
+                    )
+                )
             }
-            formField("Command", placeholder: "bun run start", text: $commandLine)
+            ServiceLabeledField(label: "Command", placeholder: "bun run start", text: $commandLine)
             if !scriptOptions.isEmpty {
-                scriptQuickPills
+                ServiceScriptPillsView(options: scriptOptions, currentCommandLine: commandLine) { option in
+                    selectScriptOption(option)
+                }
             }
             HStack(spacing: 10) {
-                formField("Expected Ports", placeholder: "3000, 3001", text: Binding(
-                    get: { portsText },
-                    set: { val in
-                        portsText = val
-                        portsManuallyEdited = true
-                    }
-                ))
+                ServiceLabeledField(
+                    label: "Expected Ports",
+                    placeholder: "3000, 3001",
+                    text: Binding(
+                        get: { portsText },
+                        set: { val in
+                            portsText = val
+                            portsManuallyEdited = true
+                        }
+                    )
+                )
                 modePicker
             }
             Divider()
@@ -129,20 +133,13 @@ struct AddServiceSheetView: View {
                 .disabled(isSaving)
         }
     }
-
-    private func formField(_ label: String, placeholder: String, text: Binding<String>) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(label).font(LoftPalette.micro).foregroundStyle(LoftPalette.detail)
-            TextField(placeholder, text: text).loftField(height: 33)
-        }
-    }
 }
 
 private extension AddServiceSheetView {
     var resolvedFallbackLogo: LogoDescriptor {
-        if let localCustomIconPath, !localCustomIconPath.isEmpty {
+        if let localPath = iconState.localIconPath, !localPath.isEmpty {
             return LogoEnricher.resolve(
-                customLogoPath: localCustomIconPath,
+                customLogoPath: localPath,
                 projectRoot: workingDirectory.isEmpty ? nil : workingDirectory,
                 appBundlePath: nil,
                 commandLine: commandLine
@@ -223,38 +220,15 @@ private extension AddServiceSheetView {
                             applyProjectInspection(workingDirectory)
                         }
                     }
-                Button { chooseProjectFolder() } label: {
+                Button {
+                    if let path = ServiceFormPanels.chooseFolder(prompt: "Select Project") {
+                        applyProjectInspection(path)
+                    }
+                } label: {
                     Label("Choose Folder…", systemImage: "folder.badge.plus")
                 }
                 .buttonStyle(LoftButtonStyle(role: .primary, compact: true))
                 .disabled(isSaving)
-            }
-        }
-    }
-
-    var scriptQuickPills: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                Text("Scripts:").font(LoftPalette.micro).foregroundStyle(LoftPalette.detail)
-                ForEach(scriptOptions) { option in
-                    let active = commandLine == CommandTokenizer.format(option.command)
-                    Button { selectScriptOption(option) } label: {
-                        HStack(spacing: 4) {
-                            Text(option.name)
-                                .font(.system(size: 11, weight: active ? .semibold : .medium, design: .monospaced))
-                            if let port = option.detectedPort {
-                                Text(verbatim: ":\(port)")
-                                    .font(.system(size: 10, design: .monospaced))
-                                    .foregroundStyle(active ? Color.white.opacity(0.85) : LoftPalette.muted)
-                            }
-                        }
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
-                        .foregroundStyle(active ? Color.white : Color.primary)
-                        .background(active ? LoftPalette.accent : LoftPalette.inset.opacity(0.82), in: Capsule())
-                    }
-                    .buttonStyle(PressFeedback())
-                }
             }
         }
     }
@@ -276,41 +250,20 @@ private extension AddServiceSheetView {
 
     var hexlyIconBar: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Text("App Icon · hexly.ai (sends owner/repo)")
-                    .font(LoftPalette.micro)
-                    .foregroundStyle(LoftPalette.detail)
-                Spacer()
-                if fetchedIconPayload != nil || localCustomIconPath != nil {
-                    Button("Reset Icon") { resetCustomIcon() }
-                        .buttonStyle(.plain)
-                        .font(LoftPalette.micro)
-                        .foregroundStyle(LoftPalette.muted)
-                }
-            }
-            HStack(spacing: 8) {
-                TextField("GitHub owner/repo (e.g. nocoo/raven)", text: Binding(
-                    get: { githubRepoText },
-                    set: { val in
-                        githubRepoText = val
-                        invalidatePendingIconFetch()
-                    }
-                ))
-                .loftField(height: 32)
-                Button(isFetchingIcon ? "Fetching…" : "Fetch Icon") { triggerHexlyFetch(autoApplyTitle: false) }
-                    .buttonStyle(LoftButtonStyle(role: .secondary, compact: true))
-                    .disabled(isFetchingIcon || githubRepoText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                Button("Local…") { chooseLocalIconFile() }
-                    .buttonStyle(LoftButtonStyle(role: .secondary, compact: true))
-                    .disabled(isFetchingIcon)
-            }
+            ServiceIconPickerSection(
+                title: "App Icon · hexly.ai (sends owner/repo)",
+                placeholder: "GitHub owner/repo (e.g. nocoo/raven)",
+                state: iconState,
+                onFetch: { triggerHexlyFetch(autoApplyTitle: false) },
+                onChooseLocal: { iconState.chooseLocalIcon() }
+            )
             Toggle("Auto-fetch hexly.ai icons on folder inspect & 1-click register", isOn: Binding(
                 get: { viewModel.config.ui.autoFetchHexlyIcons },
                 set: { enabled in
                     var next = viewModel.config
                     next.ui.autoFetchHexlyIcons = enabled
                     _ = viewModel.saveConfig(next)
-                    if enabled && fetchedIconPayload == nil && !githubRepoText.isEmpty {
+                    if enabled && iconState.fetchedPayload == nil && !iconState.githubRepoText.isEmpty {
                         triggerHexlyFetch(autoApplyTitle: true)
                     }
                 }
@@ -318,25 +271,7 @@ private extension AddServiceSheetView {
             .toggleStyle(LoftToggleStyle())
             .font(LoftPalette.micro)
             .foregroundStyle(LoftPalette.detail)
-            if let status = iconStatusText {
-                Text(status)
-                    .font(LoftPalette.micro)
-                    .foregroundStyle(LoftPalette.detail)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
         }
-    }
-
-    func invalidatePendingIconFetch() {
-        iconFetchGeneration += 1
-        isFetchingIcon = false
-    }
-
-    func resetCustomIcon() {
-        invalidatePendingIconFetch()
-        fetchedIconPayload = nil
-        localCustomIconPath = nil
-        iconStatusText = nil
     }
 
     func selectScriptOption(_ option: ProjectScriptOption) {
@@ -346,16 +281,8 @@ private extension AddServiceSheetView {
         portsText = ports.map(String.init).joined(separator: ", ")
     }
 
-    func chooseProjectFolder() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true; panel.canChooseFiles = false
-        panel.allowsMultipleSelection = false; panel.prompt = "Select Project"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        applyProjectInspection(url.path)
-    }
-
     func applyProjectInspection(_ path: String) {
-        invalidatePendingIconFetch()
+        iconState.reset()
         let preview = viewModel.inspectProjectDirectory(path)
         workingDirectory = preview.rootPath
         serviceID = preview.suggestedID
@@ -367,57 +294,30 @@ private extension AddServiceSheetView {
         portsManuallyEdited = false
         scriptOptions = preview.scriptOptions
         detectedLocalLogo = preview.localLogo
-        fetchedIconPayload = nil
-        localCustomIconPath = nil
         localError = nil
         if let repo = preview.githubRepo {
-            githubRepoText = repo.fullName
+            iconState.githubRepoText = repo.fullName
             if viewModel.config.ui.autoFetchHexlyIcons {
                 triggerHexlyFetch(autoApplyTitle: true)
             } else {
-                iconStatusText = "Detected GitHub repo \(repo.fullName). Click Fetch Icon to preview from hexly.ai."
+                iconState.statusText = "Detected GitHub repo \(repo.fullName). "
+                    + "Click Fetch Icon to preview from hexly.ai."
             }
         } else {
-            githubRepoText = ""
-            iconStatusText = "No GitHub origin remote detected; enter owner/repo or pick a local icon."
+            iconState.githubRepoText = ""
+            iconState.statusText = "No GitHub origin remote detected; enter owner/repo or pick a local icon."
         }
     }
 
     func triggerHexlyFetch(autoApplyTitle: Bool) {
-        let repo = githubRepoText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !repo.isEmpty else { return }
-        iconFetchGeneration += 1
-        let generation = iconFetchGeneration
-        isFetchingIcon = true
-        iconStatusText = "Fetching icon preview from hexly.ai for \(repo)…"
-        Task {
-            let result = await viewModel.fetchHexlyIconPreview(ownerRepo: repo)
-            guard iconFetchGeneration == generation else { return }
-            isFetchingIcon = false
-            switch result {
-            case let .success(payload):
-                fetchedIconPayload = payload
-                localCustomIconPath = nil
-                if autoApplyTitle,
-                   !displayNameManuallyEdited,
-                   displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                   !payload.identity.title.isEmpty {
-                    displayName = payload.identity.title
-                }
-                iconStatusText = "Previewing '\(payload.identity.title)' icon from hexly.ai (saved on register)."
-            case let .failure(err):
-                iconStatusText = err.message
+        iconState.fetchPreview(using: viewModel, savedHint: "saved on register") { payload in
+            if autoApplyTitle,
+               !displayNameManuallyEdited,
+               displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               !payload.identity.title.isEmpty {
+                displayName = payload.identity.title
             }
         }
-    }
-
-    func chooseLocalIconFile() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = false; panel.canChooseFiles = true; panel.allowsMultipleSelection = false
-        panel.allowedContentTypes = [.png, .jpeg, .webP, .icns]; panel.prompt = "Choose Icon"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        invalidatePendingIconFetch(); fetchedIconPayload = nil; localCustomIconPath = url.path
-        iconStatusText = "Using local icon: \(url.lastPathComponent)"
     }
 
     func quickRegister(_ group: ServiceGroup) {
@@ -433,14 +333,6 @@ private extension AddServiceSheetView {
             case let .failure(err):
                 localError = err.message
             }
-        }
-    }
-
-    func resolveLogoPathForSubmit(targetSlug: String) -> Result<String?, LoftError> {
-        guard let payload = fetchedIconPayload else { return .success(localCustomIconPath) }
-        switch viewModel.persistHexlyIcon(payload, targetSlug: targetSlug) {
-        case let .success(saved): return .success(saved.localIconPath)
-        case let .failure(err): return .failure(err)
         }
     }
 
@@ -462,11 +354,10 @@ private extension AddServiceSheetView {
         case let .failure(err): localError = err.message; return
         }
         let persistedPath: String?
-        switch resolveLogoPathForSubmit(targetSlug: trimmedID) {
+        switch iconState.resolveLogoPath(using: viewModel, targetSlug: trimmedID) {
         case let .success(path): persistedPath = path
         case let .failure(err): localError = err.message; return
         }
-        let wroteNewHexlyFile = fetchedIconPayload != nil ? persistedPath : nil
         localError = nil
         isSaving = true
         let svc = ServiceDefinition(
@@ -486,9 +377,7 @@ private extension AddServiceSheetView {
                 selectedServiceID = svc.id
                 dismiss()
             case let .failure(err):
-                if let unused = wroteNewHexlyFile, !viewModel.services.contains(where: { $0.logoPath == unused }) {
-                    try? FileManager.default.removeItem(atPath: unused)
-                }
+                iconState.cleanupUnusedFile(persistedPath, viewModel: viewModel)
                 localError = err.message
             }
         }

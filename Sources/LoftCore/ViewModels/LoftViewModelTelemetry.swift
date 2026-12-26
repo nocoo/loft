@@ -238,10 +238,6 @@ extension LoftViewModel {
         return result
     }
 
-    public var hiddenSystemProcessCount: Int {
-        popoverDisplayData().hiddenSystemCount
-    }
-
     public var visibleGroupCount: Int {
         popoverDisplayData().counts[.all] ?? 0
     }

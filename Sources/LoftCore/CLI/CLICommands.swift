@@ -19,13 +19,6 @@ public struct StopTimeoutData: Encodable {
     public let expiresAtEpochSec: TimeInterval
 }
 
-public struct CleanCandidate: Codable, Equatable, Sendable {
-    public let projectKey: String
-    public let rootPID: Int32
-    public let ageSeconds: TimeInterval
-    public let ports: [Int]
-}
-
 public struct DoctorReport: Codable, Equatable, Sendable {
     public let healthy: Bool
     public let socketPath: String
