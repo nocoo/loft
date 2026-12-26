@@ -50,7 +50,11 @@ mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 if [[ -n "$PREBUILT_DIR" ]]; then
     BIN_DIR="$PREBUILT_DIR"
 else
-    swift build -c release --arch arm64 -Xswiftc -Osize -Xlinker -dead_strip --package-path "$PROJECT_DIR"
+    swift build -c release --arch arm64 \
+        -Xswiftc -Osize -Xswiftc -gnone -Xswiftc -cross-module-optimization \
+        -Xcc -Oz \
+        -Xlinker -dead_strip -Xlinker -exported_symbol -Xlinker _main \
+        --package-path "$PROJECT_DIR"
     BIN_DIR="$(swift build -c release --arch arm64 --package-path "$PROJECT_DIR" --show-bin-path)"
 fi
 

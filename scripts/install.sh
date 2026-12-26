@@ -94,7 +94,10 @@ if [[ "$SKIP_TESTS" == false ]]; then
 fi
 
 echo "==> Building release binaries..."
-swift build -c release --arch arm64 -Xswiftc -Osize -Xlinker -dead_strip
+swift build -c release --arch arm64 \
+  -Xswiftc -Osize -Xswiftc -gnone -Xswiftc -cross-module-optimization \
+  -Xcc -Oz \
+  -Xlinker -dead_strip -Xlinker -exported_symbol -Xlinker _main
 BIN_DIR="$(swift build -c release --arch arm64 --show-bin-path)"
 TMP_B1="$(mktemp -d /tmp/loft-install-XXXXXX)"
 STAGING_DIR=""

@@ -51,7 +51,10 @@ for oid in "${oids[@]}"; do
     gitleaks dir . --no-banner --redact
 
     echo "[B1] release build + strip + size check"
-    swift build -c release --arch arm64 -Xswiftc -Osize -Xlinker -dead_strip
+    swift build -c release --arch arm64 \
+        -Xswiftc -Osize -Xswiftc -gnone -Xswiftc -cross-module-optimization \
+        -Xcc -Oz \
+        -Xlinker -dead_strip -Xlinker -exported_symbol -Xlinker _main
     BIN_DIR="$(swift build -c release --arch arm64 --show-bin-path)"
     mkdir -p b1-bins
     cp "${BIN_DIR}/LoftApp" b1-bins/LoftApp
@@ -75,6 +78,7 @@ for oid in "${oids[@]}"; do
     test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$PLIST")" = "LoftApp"
     test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$PLIST")" = "com.nocoo.loft"
     test "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$PLIST")" = "14.0"
+    test "$(/usr/libexec/PlistBuddy -c 'Print :LSArchitecturePriority:0' "$PLIST")" = "arm64"
     test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$PLIST")" = "AppIcon"
     test -f "${APP}/Contents/Resources/AppIcon.icns"
     test "$(lipo -archs "${APP}/Contents/MacOS/LoftApp")" = "arm64"

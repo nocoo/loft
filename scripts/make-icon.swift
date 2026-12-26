@@ -31,20 +31,21 @@ func render(_ size: Int) -> CGImage {
     return image
 }
 
-func encode(_ image: CGImage) -> Data {
+func encode(_ image: CGImage, uti: String) -> Data {
     let bytes = NSMutableData()
-    guard let destination = CGImageDestinationCreateWithData(bytes, "public.png" as CFString, 1, nil) else {
-        fatalError("Failed to create PNG encoder")
+    guard let destination = CGImageDestinationCreateWithData(bytes, uti as CFString, 1, nil) else {
+        fatalError("Failed to create image encoder for \(uti)")
     }
     CGImageDestinationAddImage(destination, image, nil)
-    guard CGImageDestinationFinalize(destination) else { fatalError("Failed to encode PNG") }
+    guard CGImageDestinationFinalize(destination) else { fatalError("Failed to encode \(uti)") }
     return bytes as Data
 }
 
 let entries: [(String, Int)] = [("ic10", 1024), ("ic14", 512), ("ic13", 256), ("ic07", 128), ("ic12", 64), ("ic11", 32), ("ic04", 16)]
 var chunks = Data()
 for (tag, size) in entries {
-    let payload = encode(render(size))
+    let uti = size >= 128 ? "public.jpeg-2000" : "public.png"
+    let payload = encode(render(size), uti: uti)
     var length = UInt32(payload.count + 8).bigEndian
     chunks.append(Data(tag.utf8))
     chunks.append(Data(bytes: &length, count: 4))

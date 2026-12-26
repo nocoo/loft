@@ -16,9 +16,9 @@ usage() {
   cat <<'EOF'
 Usage: ./scripts/package-release.sh --sign <identity> [--out-dir <dir>]
 
-Build, strip, sign, and package arm64 Loft.app into a drag-and-drop DMG, a
-metadata-preserving ditto zip, and SHA256SUMS.txt. x86_64/universal builds are
-unsupported; never falls back to ad-hoc signing.
+Build, strip, sign, and package Apple Silicon (arm64-only) Loft.app into a
+drag-and-drop DMG, a metadata-preserving ditto zip, and SHA256SUMS.txt.
+Never falls back to ad-hoc signing.
 EOF
 }
 
@@ -62,7 +62,11 @@ cleanup() { rm -rf "$TMP_DIR"; }
 trap cleanup EXIT
 
 cd "$PROJECT_DIR"
-swift build -c release "${ARCH_FLAGS[@]}" -Xswiftc -Osize -Xlinker -dead_strip --package-path "$PROJECT_DIR"
+swift build -c release "${ARCH_FLAGS[@]}" \
+  -Xswiftc -Osize -Xswiftc -gnone -Xswiftc -cross-module-optimization \
+  -Xcc -Oz \
+  -Xlinker -dead_strip -Xlinker -exported_symbol -Xlinker _main \
+  --package-path "$PROJECT_DIR"
 BIN_DIR="$(swift build -c release "${ARCH_FLAGS[@]}" --package-path "$PROJECT_DIR" --show-bin-path)"
 
 PREBUILT="$TMP_DIR/bins"
