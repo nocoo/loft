@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Observation
 
@@ -57,6 +58,16 @@ public final class LoftViewModel {
     public private(set) var alertCooldowns: [String: Date] = [:]
     public var onAlertTriggered: (@MainActor (AlertItem) -> Void)?
 
+    @ObservationIgnored var cachedPopoverDisplay: (key: PopoverDisplayCacheKey, value: PopoverDisplayData)?
+    @ObservationIgnored var cachedServicesFileStamp: FileStamp?
+
+    struct FileStamp: Equatable {
+        let inode: UInt64
+        let mtimeSec: Int64
+        let mtimeNsec: Int64
+        let size: Int64
+    }
+
     let context: CLIRuntimeContext
 
     public init(context: CLIRuntimeContext) {
@@ -67,6 +78,7 @@ public final class LoftViewModel {
         self.sortAscending = Self.defaultAscending(for: loadedCfg.ui.defaultSort)
         self.showSystemProcesses = loadedCfg.scan.includeSystemPorts
         self.services = (try? context.serviceStore.load().services) ?? []
+        self.cachedServicesFileStamp = Self.fileStamp(atPath: context.paths.servicesFile.path)
         self.hexlyMetadataByKey = Self.loadHexlyMetadataCache(iconsDir: context.paths.iconsDir)
     }
 
@@ -170,12 +182,14 @@ public final class LoftViewModel {
     public func applySnapshot(_ newSnapshot: ScanSnapshot) -> Bool {
         guard newSnapshot.generation > latestGeneration else { return false }
         latestGeneration = newSnapshot.generation
+        cachedPopoverDisplay = nil
         snapshot = newSnapshot
         lastSuccessfulScanAt = context.clock.nowDate()
         appendTelemetrySample()
         pruneStaleForceTokens(against: newSnapshot)
         pruneExpiredCleanPreview()
         let now = context.clock.nowDate()
+        pruneAlertCooldowns(now: now)
         for alert in newSnapshot.alerts where alert.status == .active && shouldNotify(alert: alert, now: now) {
             onAlertTriggered?(alert)
         }
@@ -267,6 +281,8 @@ public final class LoftViewModel {
             sortAscending = Self.defaultAscending(for: config.ui.defaultSort)
             showSystemProcesses = config.scan.includeSystemPorts
             services = try context.serviceStore.load().services
+            cachedServicesFileStamp = Self.fileStamp(atPath: context.paths.servicesFile.path)
+            cachedPopoverDisplay = nil
             scanError = nil
         } catch {
             scanError = error.localizedDescription
@@ -284,8 +300,7 @@ public final class LoftViewModel {
         defer { isRefreshing = false }
 
         do {
-            let loadedServices = try context.serviceStore.load().services
-            services = loadedServices
+            let loadedServices = try loadServicesIfChanged(force: forceLaunchd || forceCaddy)
             let pidStates = CLIApplication.loadPidStates(paths: context.paths, services: loadedServices)
             let opts = ScanRunOptions(
                 forceRefreshLaunchd: forceLaunchd,
@@ -344,5 +359,47 @@ public final class LoftViewModel {
                 cpuHistoryPercent.removeFirst(cpuHistoryPercent.count - 16)
             }
         }
+    }
+}
+
+extension LoftViewModel {
+    public func releaseIdleCaches() {
+        cachedPopoverDisplay = nil
+        if discoveryPromptDismissed {
+            lastDiscoveryReport = nil
+        }
+        let now = context.clock.nowDate()
+        pruneAlertCooldowns(now: now)
+        hexlyLookupNegativeCache = hexlyLookupNegativeCache.filter {
+            now.timeIntervalSince($0.value) < Self.hexlyNegativeCacheTTLSec
+        }
+    }
+
+    func pruneAlertCooldowns(now: Date) {
+        guard !alertCooldowns.isEmpty else { return }
+        let cooldownSec = TimeInterval(config.alerts.notifyCooldownMinutes) * 60
+        alertCooldowns = alertCooldowns.filter { now.timeIntervalSince($0.value) < cooldownSec }
+    }
+
+    static func fileStamp(atPath path: String) -> FileStamp? {
+        var st = stat()
+        guard stat(path, &st) == 0 else { return nil }
+        return FileStamp(
+            inode: st.st_ino,
+            mtimeSec: Int64(st.st_mtimespec.tv_sec),
+            mtimeNsec: Int64(st.st_mtimespec.tv_nsec),
+            size: Int64(st.st_size)
+        )
+    }
+
+    func loadServicesIfChanged(force: Bool) throws -> [ServiceDefinition] {
+        let currentStamp = Self.fileStamp(atPath: context.paths.servicesFile.path)
+        if !force, currentStamp == cachedServicesFileStamp {
+            return services
+        }
+        let loaded = try context.serviceStore.load().services
+        services = loaded
+        cachedServicesFileStamp = currentStamp
+        return loaded
     }
 }

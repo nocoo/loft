@@ -110,20 +110,26 @@ public struct ServiceStore: Sendable {
             return ServiceRegistry()
         }
         let data = try Data(contentsOf: paths.servicesFile)
-        if let probe = try? JSONDecoder().decode(ServiceRegistryVersionProbe.self, from: data),
-           probe.schemaVersion > ServiceRegistry.currentSchemaVersion {
-            throw LoftError(
-                code: .unsupportedSchemaVersion,
-                message: "Unsupported services.json schemaVersion \(probe.schemaVersion)."
-            )
-        }
         do {
             let decoded = try JSONDecoder().decode(ServiceRegistry.self, from: data)
+            if decoded.schemaVersion > ServiceRegistry.currentSchemaVersion {
+                throw LoftError(
+                    code: .unsupportedSchemaVersion,
+                    message: "Unsupported services.json schemaVersion \(decoded.schemaVersion)."
+                )
+            }
             try validate(decoded)
             return decoded
         } catch let error as LoftError {
             throw error
         } catch {
+            if let probe = try? JSONDecoder().decode(ServiceRegistryVersionProbe.self, from: data),
+               probe.schemaVersion > ServiceRegistry.currentSchemaVersion {
+                throw LoftError(
+                    code: .unsupportedSchemaVersion,
+                    message: "Unsupported services.json schemaVersion \(probe.schemaVersion)."
+                )
+            }
             let stamp = Int(Date().timeIntervalSince1970)
             let backup = paths.servicesFile.deletingLastPathComponent()
                 .appendingPathComponent("services.json.corrupt-\(stamp)")

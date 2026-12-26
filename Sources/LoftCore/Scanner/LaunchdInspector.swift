@@ -215,6 +215,9 @@ public final class LaunchdInspector: @unchecked Sendable {
 
         for row in rows {
             let existing = byLabel[row.label]
+            if row.pid == nil && existing == nil && Self.isSystemLabel(row.label) {
+                continue
+            }
             let fetched = row.pid.flatMap { fetchedProps[PrintCacheKey(label: row.label, pid: $0)] }
             let keepAlive = (existing?.hasKeepAlive ?? false) || (fetched?.hasKeepAlive ?? false)
             let runAtLoad = (existing?.hasRunAtLoad ?? false) || (fetched?.hasRunAtLoad ?? false)

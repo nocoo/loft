@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import LoftCore
 import SwiftUI
 
@@ -289,6 +290,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
               saveWindowController == nil,
               menuBarController?.isVisible != true else { return }
         LogoImageCache.shared.clear()
+        viewModel.releaseIdleCaches()
+        malloc_zone_pressure_relief(nil, 0)
     }
 
     private func confirmDiscardSaveDraft(existingTitle: String) -> Bool {
@@ -366,12 +369,23 @@ private extension AppDelegate {
         pollingTask?.cancel()
         pollingTask = Task { [weak self] in
             var firstPass = true
+            var idleTickCount = 0
             while let self, !Task.isCancelled {
                 let forceLaunchd = firstPass && forceInitialLaunchd
                 firstPass = false
                 await self.viewModel.refreshNow(forceLaunchd: forceLaunchd)
                 guard !Task.isCancelled else { break }
                 self.syncStatusBarAppearance()
+                if !self.viewModel.isPopoverVisible && !self.viewModel.isMainWindowVisible {
+                    idleTickCount += 1
+                    if idleTickCount >= 12 {
+                        idleTickCount = 0
+                        self.viewModel.releaseIdleCaches()
+                        malloc_zone_pressure_relief(nil, 0)
+                    }
+                } else {
+                    idleTickCount = 0
+                }
                 let delaySec = max(1, self.viewModel.activePollingIntervalSec)
                 try? await Task.sleep(nanoseconds: UInt64(delaySec) * 1_000_000_000)
             }

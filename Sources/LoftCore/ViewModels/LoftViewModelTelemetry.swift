@@ -41,6 +41,15 @@ public enum PopoverFilter: String, Sendable, CaseIterable, Equatable {
     }
 }
 
+struct PopoverDisplayCacheKey: Equatable {
+    let generation: Int
+    let searchText: String
+    let sortOrder: SortOption
+    let sortAscending: Bool
+    let showSystemProcesses: Bool
+    let selectedFilter: PopoverFilter
+}
+
 public struct PopoverDisplayData: Sendable {
     public let groups: [ServiceGroup]
     public let counts: [PopoverFilter: Int]
@@ -180,9 +189,21 @@ extension LoftViewModel {
             let emptyCounts = Dictionary(uniqueKeysWithValues: PopoverFilter.allCases.map { ($0, 0) })
             return PopoverDisplayData(groups: [], counts: emptyCounts, hiddenSystemCount: 0)
         }
+        let cacheKey = PopoverDisplayCacheKey(
+            generation: snapshot.generation,
+            searchText: searchText,
+            sortOrder: sortOrder,
+            sortAscending: sortAscending,
+            showSystemProcesses: showSystemProcesses,
+            selectedFilter: selectedPopoverFilter
+        )
+        if let cached = cachedPopoverDisplay, cached.key == cacheKey {
+            return cached.value
+        }
         let alertMap = activeAlertSeverityByGroupKey(in: snapshot)
         var hiddenSystem = 0
         var visible: [ServiceGroup] = []
+        visible.reserveCapacity(snapshot.groups.count)
         for group in snapshot.groups {
             if !shouldIncludeGroup(group, alertMap: alertMap) {
                 hiddenSystem += 1
@@ -194,6 +215,7 @@ extension LoftViewModel {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         var bySection: [ServiceSection: [ServiceGroup]] = [:]
         var allMatched: [ServiceGroup] = []
+        allMatched.reserveCapacity(visible.count)
         for group in visible where query.isEmpty || groupMatchesQuery(group, query: query) {
             bySection[group.section, default: []].append(group)
             allMatched.append(group)
@@ -207,11 +229,13 @@ extension LoftViewModel {
         } else {
             allMatched
         }
-        return PopoverDisplayData(
+        let result = PopoverDisplayData(
             groups: sortGroups(target),
             counts: counts,
             hiddenSystemCount: hiddenSystem
         )
+        cachedPopoverDisplay = (cacheKey, result)
+        return result
     }
 
     public var hiddenSystemProcessCount: Int {

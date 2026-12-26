@@ -282,7 +282,6 @@ struct SignalFieldView: View {
                     endRadius: width * 0.62
                 )
                 SignalStrands(lift: lift)
-                    .drawingGroup()
                     .frame(width: width, height: proxy.size.height)
                     .mask {
                         LinearGradient(

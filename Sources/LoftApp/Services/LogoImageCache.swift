@@ -7,7 +7,7 @@ import LoftCore
 final class LogoImageCache {
     static let shared = LogoImageCache()
 
-    private let maxEntries = 32
+    private let maxEntries = 24
     private let pixelSide = 64
     private var entries: [String: NSImage] = [:]
     private var lruKeys: [String] = []

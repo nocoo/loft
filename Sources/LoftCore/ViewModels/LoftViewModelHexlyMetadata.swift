@@ -78,7 +78,7 @@ public enum HexlyMetadataLookup {
 }
 
 extension LoftViewModel {
-    private static let hexlyNegativeCacheTTLSec: TimeInterval = 3_600
+    static let hexlyNegativeCacheTTLSec: TimeInterval = 3_600
     private static let hexlyMetadataRefreshSec: TimeInterval = 86_400
 
     static func loadHexlyMetadataCache(iconsDir: URL) -> [String: HexlyProjectMetadata] {
@@ -144,6 +144,9 @@ extension LoftViewModel {
     public func enrichHexlyMetadata(for groups: [ServiceGroup]) async {
         let now = context.clock.nowDate()
         let nowEpoch = now.timeIntervalSince1970
+        hexlyLookupNegativeCache = hexlyLookupNegativeCache.filter {
+            now.timeIntervalSince($0.value) < Self.hexlyNegativeCacheTTLSec
+        }
         var didMutate = false
 
         for group in groups {
