@@ -2,6 +2,22 @@
 
 All notable changes to Loft are documented in this file.
 
+## [0.3.0] - 2026-12-26
+
+### Added
+- **Brand Logo & Refined App Icon**: Adopted the new layered Loft app icon (`AppIcon.icns`, JPEG 2000 + PNG across all 7 RGBA sizes 16–1024 with build-time ImageIO decode verification) and matching menu bar status icon.
+- **URL & Catalog Enrichment via hexly.ai**: Automatically resolves project logos, descriptions, and metadata from local URLs/domains even for externally launched processes, with a compact `i` info popover on project icons and cleaner rows (omitting redundant emoji prefixes when a logo is present).
+- **Apple Silicon (`arm64`-Only) Packaging**: Enforced compile-time `arm64` guard and `LSArchitecturePriority`, replacing the duplicated bundled Swift CLI with a 34 KB C launcher shim (`loft`) that dispatches directly into `LoftApp` while keeping `swift run loft` standalone for development.
+
+### Performance
+- **2.3×–4.6× Faster Scanning & CLI**: Reused Darwin FD/argv scratch buffers (with unbounded temporary fallback for high-FD processes), overlapped Caddy Admin API fetches with process scanning, unified 32-level boundary-aware ancestor traversal, indexed external service matching by canonical cwd (`O(S + T)`), and eliminated redundant `launchctl` and `package.json` reads (`loft ps --json` 98.1 ms → 24.8 ms, `caddy status` 96.7 ms → 20.8 ms, `discover` 59.9 ms → 26.0 ms).
+- **37% Smaller Bundle & 81% Lower Idle Footprint**: Reduced signed `Loft.app` from 5.59 MB to 3.50 MB (`AppIcon.icns` -70%, bundled `loft` -97%), removed offscreen Metal `.drawingGroup()` churn (`IOAccelerator` 5.8 MB → 64 KB), added `stat`-cached `services.json` and per-file `LaunchAgents/*.plist` caching, and cut steady physical footprint to ~19 MB.
+
+### Fixed
+- **LaunchAgent & Safe Terminator Concurrency Hardening**: Atomically paired `ScanSnapshot` and `LaunchdSnapshot` in `ScanCoordinator.runOncePaired`, added locked live launchd re-verification across `start`/`stop`/`restart`/`promote`/`demote`, fixed promote bootstrap rollback ordering, enforced 3-state live executable verification across `SIGTERM`/`SIGKILL` polling, and preserved unloaded system launchd labels for accurate conflict detection.
+- **Atomic Icon Publishing & Safe Cleanup**: Published managed icons with `Darwin.link` exclusive creation semantics and locked registry + in-flight reference checks so failed form submissions never delete external or concurrently referenced icons.
+- **UI Polish & Alert Noise Reduction**: Suppressed noisy alerts for `Port Conflict` state, unified badge typography and row alignment, constrained info popover height, followed symlinked directories in workspace discovery with canonical deduplication, and kept the `Show System` toggle always accessible with queued refresh.
+
 ## [0.2.1] - 2026-12-22
 
 ### Added
