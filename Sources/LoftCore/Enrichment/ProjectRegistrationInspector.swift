@@ -75,19 +75,24 @@ public enum ProjectRegistrationInspector {
     ) -> ProjectRegistrationPreview {
         let executionPath = ServiceMatcher.canonicalPath(directory)
         let executionURL = URL(fileURLWithPath: executionPath, isDirectory: true)
-        let enclosingProject = ProjectEnricher.enrich(
+        let enriched = ProjectEnricher.enrichWithManifest(
             cwd: executionPath,
             expandedProjectRoots: expandedProjectRoots,
             homeDirectory: homeDirectory
         )
+        let enclosingProject = enriched?.project
         let gitRootPath = enclosingProject?.rootPath
         let folderName = executionURL.lastPathComponent
-        let manifest = ProjectEnricher.readPackageManifest(atPath: executionPath)
+        let manifest: (name: String?, scripts: [String: String]) = if let enriched, gitRootPath == executionPath {
+            (enriched.manifestName, enriched.scripts)
+        } else {
+            ProjectEnricher.readPackageManifest(atPath: executionPath)
+        }
         let fallbackName = folderName.isEmpty ? (enclosingProject?.displayName ?? "service") : folderName
         let displayName = manifest.name ?? fallbackName
         let slug = sanitizeSlug(folderName.isEmpty ? displayName : folderName)
         let githubRepo = GitRemoteParser.parseGitHubOrigin(at: executionPath)
-            ?? gitRootPath.flatMap { GitRemoteParser.parseGitHubOrigin(at: $0) }
+            ?? (gitRootPath != executionPath ? gitRootPath.flatMap { GitRemoteParser.parseGitHubOrigin(at: $0) } : nil)
         let scriptOptions = buildScriptOptions(at: executionURL, scripts: manifest.scripts)
         let suggestedCommand = chooseDefaultCommand(at: executionURL, scriptOptions: scriptOptions)
         let selectedScript = scriptOptions.first { $0.command == suggestedCommand }

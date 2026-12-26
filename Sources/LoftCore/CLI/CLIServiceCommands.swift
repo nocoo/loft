@@ -47,21 +47,20 @@ extension CLIApplication {
         let report: ServiceStateReport
         let config: LoftConfig
         let launchdSnap: LaunchdSnapshot
-        let daemonOnline: Bool
     }
 
     private static func resolveServiceAndState(
         id: String,
         context: CLIRuntimeContext
     ) async throws -> ResolvedServiceState {
-        let env = try await scanFresh(context: context, checkDaemon: true)
+        let env = try await scanFresh(context: context)
         guard let svc = env.services.first(where: { $0.id == id }) else {
             throw LoftError(code: .notFound, message: "Service '\(id)' is not registered.")
         }
-        let pidState = loadPidStates(paths: context.paths, services: [svc])[id]
+        let pidState = env.pidStates[id]
         let effPath = context.pathResolver.effectivePath(override: env.config.ownership.loginPathOverride)
         let exe = svc.command.first.flatMap { context.pathResolver.resolveExecutable($0, path: effPath, cwd: svc.cwd) }
-        let launchdSnap = context.launchdInspector.refresh(queryPrintForRunning: false)
+        let launchdSnap = env.launchdSnapshot
         let report = ServiceMatcher.evaluateState(
             service: svc,
             groups: env.snapshot.groups,
@@ -73,8 +72,7 @@ extension CLIApplication {
             service: svc,
             report: report,
             config: env.config,
-            launchdSnap: launchdSnap,
-            daemonOnline: env.daemonOnline
+            launchdSnap: launchdSnap
         )
     }
 

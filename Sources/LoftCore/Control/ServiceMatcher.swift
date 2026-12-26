@@ -282,13 +282,27 @@ public enum ServiceMatcher {
     public static func matchesExternal(tree: ProcessTree, definition: ServiceDefinition) -> Bool {
         let normalizedSvcCWD = canonicalPath(definition.cwd)
         let rootCWD = tree.root.cwd.map { canonicalPath($0) }
-        guard rootCWD == normalizedSvcCWD, !definition.command.isEmpty else { return false }
+        return matchesExternal(
+            tree: tree,
+            definition: definition,
+            normalizedServiceCWD: normalizedSvcCWD,
+            normalizedRootCWD: rootCWD
+        )
+    }
 
-        let expectedExeBase = URL(fileURLWithPath: definition.command[0]).lastPathComponent
+    static func matchesExternal(
+        tree: ProcessTree,
+        definition: ServiceDefinition,
+        normalizedServiceCWD: String,
+        normalizedRootCWD: String?
+    ) -> Bool {
+        guard normalizedRootCWD == normalizedServiceCWD, !definition.command.isEmpty else { return false }
+
+        let expectedExeBase = PathString.lastComponent(definition.command[0])
         let rootArgs = tree.root.arguments
         if !rootArgs.isEmpty {
-            let actualExeBase = tree.root.executablePath.map { URL(fileURLWithPath: $0).lastPathComponent }
-                ?? URL(fileURLWithPath: rootArgs[0]).lastPathComponent
+            let actualExeBase = tree.root.executablePath.map(PathString.lastComponent)
+                ?? PathString.lastComponent(rootArgs[0])
             guard actualExeBase == expectedExeBase else { return false }
             guard Array(rootArgs.dropFirst()) == Array(definition.command.dropFirst()) else { return false }
         } else {

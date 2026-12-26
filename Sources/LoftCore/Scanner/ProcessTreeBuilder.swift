@@ -58,6 +58,18 @@ struct ExternalMatchSummary {
     let ambiguousServiceIDs: Set<String>
 }
 
+final class ScanMemoCache {
+    var canonicalPaths: [String: String] = [:]
+    var projectByCWD: [String: ProjectInfo?] = [:]
+
+    func canonicalPath(_ path: String) -> String {
+        if let hit = canonicalPaths[path] { return hit }
+        let resolved = ServiceMatcher.canonicalPath(path)
+        canonicalPaths[path] = resolved
+        return resolved
+    }
+}
+
 struct BuildContext {
     let byPID: [Int32: RawProcessInfo]
     let childrenByPPID: [Int32: [Int32]]
@@ -66,6 +78,7 @@ struct BuildContext {
     let registeredLaunchdLabels: Set<String>
     let expandedProjectRoots: [String]
     let originLookup: OriginLookup
+    let memo = ScanMemoCache()
     let launchdSnapshot: LaunchdSnapshot
     let services: [ServiceDefinition]
     let caddyRoutesByPort: [Int: [CaddyRoute]]

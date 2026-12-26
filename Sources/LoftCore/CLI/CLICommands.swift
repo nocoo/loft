@@ -164,7 +164,8 @@ public enum CLIApplication {
         context: CLIRuntimeContext,
         sampleSec: Int? = nil,
         noCaddy: Bool = false,
-        checkDaemon: Bool = false
+        checkDaemon: Bool = false,
+        includeSystemLaunchd: Bool = false
     ) async throws -> FreshScanEnvironment {
         var config = try context.configStore.load()
         if noCaddy { config.caddy.enabled = false }
@@ -181,7 +182,8 @@ public enum CLIApplication {
                 forceRefreshCaddy: !noCaddy,
                 isOnlineDaemon: false,
                 waitIfInFlight: true,
-                awaitExternalRefresh: true
+                awaitExternalRefresh: true,
+                includeSystemLaunchd: includeSystemLaunchd
             )
         )
         if let sampleSec, sampleSec > 0 {
@@ -195,14 +197,23 @@ public enum CLIApplication {
                     forceRefreshCaddy: false,
                     isOnlineDaemon: false,
                     waitIfInFlight: true,
-                    awaitExternalRefresh: true
+                    awaitExternalRefresh: true,
+                    includeSystemLaunchd: includeSystemLaunchd
                 )
             )
         }
         guard let resolved = snap else {
             throw LoftError(code: .runtimeError, message: "Scan failed to produce a snapshot.")
         }
-        return FreshScanEnvironment(snapshot: resolved, config: config, services: services, daemonOnline: daemonOnline)
+        let launchdSnapshot = await context.scanCoordinator.currentLaunchdSnapshot()
+        return FreshScanEnvironment(
+            snapshot: resolved,
+            config: config,
+            services: services,
+            pidStates: pidStates,
+            launchdSnapshot: launchdSnapshot,
+            daemonOnline: daemonOnline
+        )
     }
 
     static func loadPidStates(paths: ConfigPaths, services: [ServiceDefinition]) -> [String: RuntimePidState] {
@@ -222,7 +233,12 @@ public enum CLIApplication {
         json: Bool,
         context: CLIRuntimeContext
     ) async throws -> CLIExecutionResult {
-        let env = try await scanFresh(context: context, sampleSec: opts.sampleSec, noCaddy: opts.noCaddy)
+        let env = try await scanFresh(
+            context: context,
+            sampleSec: opts.sampleSec,
+            noCaddy: opts.noCaddy,
+            includeSystemLaunchd: opts.includeAll || opts.backgroundOnly
+        )
         let filtered = filterGroups(env.snapshot.groups, opts: opts, alerts: env.snapshot.alerts)
         let sorted = sortGroups(filtered, by: opts.sort)
         let payload = ListResultData(
@@ -276,7 +292,7 @@ public enum CLIApplication {
         json: Bool,
         context: CLIRuntimeContext
     ) async throws -> CLIExecutionResult {
-        let env = try await scanFresh(context: context, sampleSec: sampleSec)
+        let env = try await scanFresh(context: context, sampleSec: sampleSec, includeSystemLaunchd: true)
         let resolved = try TargetResolver.resolve(
             target: target,
             snapshot: env.snapshot,

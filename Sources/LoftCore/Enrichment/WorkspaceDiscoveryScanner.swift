@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public struct DiscoveredServiceCandidate: Sendable, Codable, Equatable, Identifiable {
@@ -173,6 +174,7 @@ private struct ScanContext {
 private struct ScanAccumulator {
     var usedIDs: Set<String>
     var seenDirs: Set<String> = []
+    var seenCandidatePaths: Set<String> = []
     var scannedDirs: [String] = []
     var candidates: [DiscoveredServiceCandidate] = []
     var inspectedCount = 0
@@ -207,6 +209,7 @@ private extension WorkspaceDiscoveryScanner {
         var toInspect: [String] = []
         for childPath in directChildDirectories(of: basePath, fileManager: fileManager) {
             let canonical = ServiceMatcher.canonicalPath(childPath)
+            guard state.seenCandidatePaths.insert(canonical).inserted else { continue }
             if context.registeredPaths.contains(canonical) {
                 state.skippedRegistered += 1
                 continue
@@ -286,7 +289,7 @@ private extension WorkspaceDiscoveryScanner {
         let baseURL = URL(fileURLWithPath: basePath, isDirectory: true)
         guard let entries = try? fileManager.contentsOfDirectory(
             at: baseURL,
-            includingPropertiesForKeys: [.isDirectoryKey, .isHiddenKey],
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isHiddenKey],
             options: [.skipsHiddenFiles]
         ) else {
             return []
@@ -294,8 +297,15 @@ private extension WorkspaceDiscoveryScanner {
         return entries.compactMap { url in
             let name = url.lastPathComponent
             guard !name.hasPrefix("."), name != "node_modules" else { return nil }
-            let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
-            return isDir ? url.path : nil
+            let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            if values?.isDirectory == true { return url.path }
+            if values?.isSymbolicLink == true {
+                var st = stat()
+                if stat(url.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR {
+                    return url.path
+                }
+            }
+            return nil
         }.sorted()
     }
 

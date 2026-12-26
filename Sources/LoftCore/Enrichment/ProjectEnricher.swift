@@ -28,11 +28,29 @@ public enum ProjectEnricher {
         )
     }
 
+    struct EnrichedProjectManifest {
+        let project: ProjectInfo
+        let manifestName: String?
+        let scripts: [String: String]
+    }
+
     public static func enrich(
         cwd: String,
         expandedProjectRoots: [String],
         homeDirectory: String = FileManager.default.homeDirectoryForCurrentUser.path
     ) -> ProjectInfo? {
+        enrichWithManifest(
+            cwd: cwd,
+            expandedProjectRoots: expandedProjectRoots,
+            homeDirectory: homeDirectory
+        )?.project
+    }
+
+    static func enrichWithManifest(
+        cwd: String,
+        expandedProjectRoots: [String],
+        homeDirectory: String = FileManager.default.homeDirectoryForCurrentUser.path
+    ) -> EnrichedProjectManifest? {
         let startURL = URL(fileURLWithPath: cwd, isDirectory: true).standardizedFileURL
         guard startURL.path != "/", startURL.path != homeDirectory else { return nil }
 
@@ -42,17 +60,18 @@ public enum ProjectEnricher {
             canonicalRoot == root || canonicalRoot.hasPrefix(root.hasSuffix("/") ? root : "\(root)/")
         }
 
-        let pkgInfo = readPackageJSON(atPath: rootURL.path)
-        let displayName = pkgInfo.name ?? rootURL.lastPathComponent
+        let manifest = readPackageManifest(atPath: rootURL.path)
+        let displayName = manifest.name ?? rootURL.lastPathComponent
         let branch = readGitBranch(atPath: rootURL.path)
 
-        return ProjectInfo(
+        let project = ProjectInfo(
             rootPath: canonicalRoot,
             displayName: displayName,
             gitBranch: branch,
-            availableScripts: pkgInfo.scripts,
+            availableScripts: manifest.scripts.keys.sorted(),
             isOwnProject: isOwn
         )
+        return EnrichedProjectManifest(project: project, manifestName: manifest.name, scripts: manifest.scripts)
     }
 
     static func readPackageManifest(atPath rootPath: String) -> (name: String?, scripts: [String: String]) {
@@ -104,10 +123,5 @@ public enum ProjectEnricher {
             return String(line.dropFirst("ref: refs/heads/".count))
         }
         return line.isEmpty ? nil : String(line.prefix(8))
-    }
-
-    private static func readPackageJSON(atPath rootPath: String) -> (name: String?, scripts: [String]) {
-        let manifest = readPackageManifest(atPath: rootPath)
-        return (manifest.name, manifest.scripts.keys.sorted())
     }
 }

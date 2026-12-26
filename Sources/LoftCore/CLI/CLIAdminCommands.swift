@@ -4,6 +4,8 @@ public struct FreshScanEnvironment {
     public let snapshot: ScanSnapshot
     public let config: LoftConfig
     public let services: [ServiceDefinition]
+    public let pidStates: [String: RuntimePidState]
+    public let launchdSnapshot: LaunchdSnapshot
     public let daemonOnline: Bool
 }
 
@@ -49,8 +51,7 @@ private extension CLIApplication {
         }
         if let svc = hit.serviceDefinition, svc.mode == .launchd, opts.singlePid == nil {
             if !opts.dryRun {
-                let snap = ctx.launchdInspector.refresh(queryPrintForRunning: false)
-                try ctx.launchAgentManager.stop(service: svc, snapshot: snap)
+                try ctx.launchAgentManager.stop(service: svc, snapshot: env.launchdSnapshot)
             }
             let data = ["status": opts.dryRun ? "dryRun" : "stopped", "target": hit.targetLabel]
             let out = json

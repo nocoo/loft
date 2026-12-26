@@ -136,6 +136,7 @@ struct SaveServiceSheetView: View {
                 title: "App Icon · hexly.ai (sends owner/repo)",
                 placeholder: "owner/repo (e.g. nocoo/raven)",
                 state: iconState,
+                isDisabled: isSaving,
                 onFetch: { fetchIconPreviewFromHexly(autoApplyTitle: false) },
                 onChooseLocal: { iconState.chooseLocalIcon { onDirtyChange?(true) } }
             )
@@ -240,9 +241,9 @@ private extension SaveServiceSheetView {
         case let .success(parsed): ports = parsed
         case let .failure(err): localError = err.message; return
         }
-        let persistedPath: String?
-        switch iconState.resolveLogoPath(using: viewModel, targetSlug: trimmedID) {
-        case let .success(path): persistedPath = path
+        let iconSubmission: PreparedIconSubmission
+        switch iconState.prepareForSubmission(using: viewModel, targetSlug: trimmedID) {
+        case let .success(prepared): iconSubmission = prepared
         case let .failure(err): localError = err.message; return
         }
         localError = nil
@@ -253,7 +254,7 @@ private extension SaveServiceSheetView {
             cwd: workingDirectory,
             command: args,
             expectedPorts: ports,
-            logoPath: persistedPath
+            logoPath: iconSubmission.persistedPath
         )
         Task {
             let result = await viewModel.submitSaveDraft(draft)
@@ -264,7 +265,7 @@ private extension SaveServiceSheetView {
                 onSaved?(trimmedID)
                 closeForm()
             case let .failure(err):
-                iconState.cleanupUnusedFile(persistedPath, viewModel: viewModel)
+                iconState.cleanupCreatedFile(iconSubmission, viewModel: viewModel)
                 localError = err.message
             }
         }

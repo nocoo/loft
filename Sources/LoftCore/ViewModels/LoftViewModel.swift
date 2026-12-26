@@ -59,14 +59,7 @@ public final class LoftViewModel {
     public var onAlertTriggered: (@MainActor (AlertItem) -> Void)?
 
     @ObservationIgnored var cachedPopoverDisplay: (key: PopoverDisplayCacheKey, value: PopoverDisplayData)?
-    @ObservationIgnored var cachedServicesFileStamp: FileStamp?
-
-    struct FileStamp: Equatable {
-        let inode: UInt64
-        let mtimeSec: Int64
-        let mtimeNsec: Int64
-        let size: Int64
-    }
+    @ObservationIgnored var cachedServicesState: CachedServicesFileState = .uninitialized
 
     let context: CLIRuntimeContext
 
@@ -77,9 +70,13 @@ public final class LoftViewModel {
         self.sortOrder = loadedCfg.ui.defaultSort
         self.sortAscending = Self.defaultAscending(for: loadedCfg.ui.defaultSort)
         self.showSystemProcesses = loadedCfg.scan.includeSystemPorts
-        self.services = (try? context.serviceStore.load().services) ?? []
-        self.cachedServicesFileStamp = Self.fileStamp(atPath: context.paths.servicesFile.path)
+        self.services = []
         self.hexlyMetadataByKey = Self.loadHexlyMetadataCache(iconsDir: context.paths.iconsDir)
+        do {
+            _ = try loadServicesIfChanged(force: true)
+        } catch {
+            self.scanError = error.localizedDescription
+        }
     }
 
     public var activePollingIntervalSec: Int {
@@ -139,11 +136,17 @@ public final class LoftViewModel {
     }
 
     public func setShowSystemProcesses(_ show: Bool) {
+        let wasShowing = showSystemProcesses
         showSystemProcesses = show
         if config.scan.includeSystemPorts != show {
             var next = config
             next.scan.includeSystemPorts = show
             _ = saveConfig(next)
+        }
+        if show, !wasShowing, snapshot != nil {
+            Task { @MainActor [weak self] in
+                await self?.refreshNow()
+            }
         }
     }
 
@@ -280,8 +283,7 @@ public final class LoftViewModel {
             sortOrder = config.ui.defaultSort
             sortAscending = Self.defaultAscending(for: config.ui.defaultSort)
             showSystemProcesses = config.scan.includeSystemPorts
-            services = try context.serviceStore.load().services
-            cachedServicesFileStamp = Self.fileStamp(atPath: context.paths.servicesFile.path)
+            _ = try loadServicesIfChanged(force: true)
             cachedPopoverDisplay = nil
             scanError = nil
         } catch {
@@ -308,7 +310,8 @@ public final class LoftViewModel {
                 isOnlineDaemon: true,
                 expectedIntervalSec: activePollingIntervalSec,
                 waitIfInFlight: forceLaunchd || forceCaddy,
-                awaitExternalRefresh: forceLaunchd || forceCaddy
+                awaitExternalRefresh: forceLaunchd || forceCaddy,
+                includeSystemLaunchd: showSystemProcesses
             )
             if let snap = await context.scanCoordinator.runOnce(
                 config: config,
@@ -363,6 +366,27 @@ public final class LoftViewModel {
 }
 
 extension LoftViewModel {
+    struct FileStamp: Equatable {
+        let inode: UInt64
+        let mtimeSec: Int64
+        let mtimeNsec: Int64
+        let ctimeSec: Int64
+        let ctimeNsec: Int64
+        let size: Int64
+    }
+
+    enum FileStatResult: Equatable {
+        case missing
+        case statFailed
+        case present(FileStamp)
+    }
+
+    enum CachedServicesFileState: Equatable {
+        case uninitialized
+        case missing
+        case loaded(FileStamp)
+    }
+
     public func releaseIdleCaches() {
         cachedPopoverDisplay = nil
         if discoveryPromptDismissed {
@@ -381,25 +405,45 @@ extension LoftViewModel {
         alertCooldowns = alertCooldowns.filter { now.timeIntervalSince($0.value) < cooldownSec }
     }
 
-    static func fileStamp(atPath path: String) -> FileStamp? {
+    static func statFile(atPath path: String) -> FileStatResult {
         var st = stat()
-        guard stat(path, &st) == 0 else { return nil }
-        return FileStamp(
-            inode: st.st_ino,
-            mtimeSec: Int64(st.st_mtimespec.tv_sec),
-            mtimeNsec: Int64(st.st_mtimespec.tv_nsec),
-            size: Int64(st.st_size)
-        )
+        if stat(path, &st) == 0 {
+            return .present(FileStamp(
+                inode: st.st_ino,
+                mtimeSec: Int64(st.st_mtimespec.tv_sec),
+                mtimeNsec: Int64(st.st_mtimespec.tv_nsec),
+                ctimeSec: Int64(st.st_ctimespec.tv_sec),
+                ctimeNsec: Int64(st.st_ctimespec.tv_nsec),
+                size: Int64(st.st_size)
+            ))
+        }
+        return errno == ENOENT ? .missing : .statFailed
     }
 
     func loadServicesIfChanged(force: Bool) throws -> [ServiceDefinition] {
-        let currentStamp = Self.fileStamp(atPath: context.paths.servicesFile.path)
-        if !force, currentStamp == cachedServicesFileStamp {
-            return services
+        let path = context.paths.servicesFile.path
+        let before = Self.statFile(atPath: path)
+        if !force {
+            switch (cachedServicesState, before) {
+            case (.missing, .missing):
+                return services
+            case let (.loaded(cached), .present(current)) where cached == current:
+                return services
+            default:
+                break
+            }
         }
         let loaded = try context.serviceStore.load().services
         services = loaded
-        cachedServicesFileStamp = currentStamp
+        let after = Self.statFile(atPath: path)
+        switch (before, after) {
+        case (.missing, .missing):
+            cachedServicesState = .missing
+        case let (.present(stampBefore), .present(stampAfter)) where stampBefore == stampAfter:
+            cachedServicesState = .loaded(stampAfter)
+        default:
+            cachedServicesState = .uninitialized
+        }
         return loaded
     }
 }

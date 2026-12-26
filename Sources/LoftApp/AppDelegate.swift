@@ -17,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var socketServer: ControlSocketServer?
     private var pollingTask: Task<Void, Never>?
     private var appVisibilityObservers: [NSObjectProtocol] = []
+    private var lastPressureReliefUptime: TimeInterval = 0
 
     override init() {
         let resolvedPaths = (try? ConfigPaths.resolve())
@@ -291,7 +292,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
               menuBarController?.isVisible != true else { return }
         LogoImageCache.shared.clear()
         viewModel.releaseIdleCaches()
-        malloc_zone_pressure_relief(nil, 0)
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastPressureReliefUptime >= 60 else { return }
+        lastPressureReliefUptime = now
+        DispatchQueue.global(qos: .utility).async {
+            malloc_zone_pressure_relief(nil, 0)
+        }
     }
 
     private func confirmDiscardSaveDraft(existingTitle: String) -> Bool {
@@ -381,7 +387,6 @@ private extension AppDelegate {
                     if idleTickCount >= 12 {
                         idleTickCount = 0
                         self.viewModel.releaseIdleCaches()
-                        malloc_zone_pressure_relief(nil, 0)
                     }
                 } else {
                     idleTickCount = 0

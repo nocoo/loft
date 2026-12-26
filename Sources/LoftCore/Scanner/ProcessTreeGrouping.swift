@@ -176,11 +176,7 @@ extension BuildContext {
             let state: ServiceRuntimeState = ambiguousServiceIDs.contains(svc.id)
                 ? .ambiguous
                 : (svc.expectedPorts.contains { activePorts.contains($0) } ? .portConflict : .stopped)
-            let proj = ProjectEnricher.enrich(
-                cwd: svc.cwd,
-                expandedProjectRoots: expandedProjectRoots,
-                homeDirectory: homeDirectory
-            )
+            let proj = enrichedProject(forCWD: svc.cwd)
             let logo = LogoEnricher.resolve(
                 customLogoPath: svc.logoPath,
                 projectRoot: proj?.rootPath ?? svc.cwd,
@@ -214,16 +210,26 @@ extension BuildContext {
         }
         var byTreeID: [String: ServiceDefinition] = [:]
         var ambiguous = Set<String>()
-        let unmanagedTrees = trees.filter { matchManagedService(for: $0) == nil }
+        var treesByCWD: [String: [ProcessTree]] = [:]
+        for tree in trees where matchManagedService(for: tree) == nil {
+            guard let cwd = tree.root.cwd else { continue }
+            treesByCWD[memo.canonicalPath(cwd), default: []].append(tree)
+        }
 
         var treesByService: [String: [ProcessTree]] = [:]
         var servicesByTree: [String: [ServiceDefinition]] = [:]
         for svc in services {
-            let hits = unmanagedTrees.filter { ServiceMatcher.matchesExternal(tree: $0, definition: svc) }
-            treesByService[svc.id] = hits
-            for tree in hits {
-                servicesByTree[tree.id, default: []].append(svc)
+            let svcCWD = memo.canonicalPath(svc.cwd)
+            let hits = (treesByCWD[svcCWD] ?? []).filter {
+                ServiceMatcher.matchesExternal(
+                    tree: $0,
+                    definition: svc,
+                    normalizedServiceCWD: svcCWD,
+                    normalizedRootCWD: svcCWD
+                )
             }
+            treesByService[svc.id] = hits
+            for tree in hits { servicesByTree[tree.id, default: []].append(svc) }
         }
 
         for svc in services {
@@ -232,15 +238,12 @@ extension BuildContext {
                 ambiguous.insert(svc.id)
                 continue
             }
-            if hits.count == 1, let hit = hits.first {
-                let competing = servicesByTree[hit.id] ?? []
-                if competing.count == 1 {
-                    byTreeID[hit.id] = svc
-                } else {
-                    for competitor in competing {
-                        ambiguous.insert(competitor.id)
-                    }
-                }
+            guard hits.count == 1, let hit = hits.first else { continue }
+            let competing = servicesByTree[hit.id] ?? []
+            if competing.count == 1 {
+                byTreeID[hit.id] = svc
+            } else {
+                ambiguous.formUnion(competing.map(\.id))
             }
         }
         return ExternalMatchSummary(byTreeID: byTreeID, ambiguousServiceIDs: ambiguous)
@@ -309,11 +312,20 @@ extension BuildContext {
             .compactMap { $0 }
             .filter { $0 != "/" && $0 != homeDirectory }
         guard let cwd = candidateCWDs.first else { return nil }
-        return ProjectEnricher.enrich(
+        return enrichedProject(forCWD: cwd)
+    }
+
+    func enrichedProject(forCWD cwd: String) -> ProjectInfo? {
+        if let cached = memo.projectByCWD[cwd] {
+            return cached
+        }
+        let info = ProjectEnricher.enrich(
             cwd: cwd,
             expandedProjectRoots: expandedProjectRoots,
             homeDirectory: homeDirectory
         )
+        memo.projectByCWD[cwd] = info
+        return info
     }
 
     func resolveProjectKey(tree: ProcessTree, project: ProjectInfo?, matchedService: ServiceDefinition?) -> String {

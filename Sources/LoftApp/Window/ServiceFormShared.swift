@@ -27,6 +27,11 @@ enum ServiceFormPanels {
     }
 }
 
+struct PreparedIconSubmission {
+    let persistedPath: String?
+    let createdManagedFilePath: String?
+}
+
 @Observable
 @MainActor
 final class ServiceIconPickerState {
@@ -94,21 +99,28 @@ final class ServiceIconPickerState {
         onPicked?()
     }
 
-    func resolveLogoPath(using viewModel: LoftViewModel, targetSlug: String) -> Result<String?, LoftError> {
-        guard let payload = fetchedPayload else { return .success(localIconPath) }
+    func prepareForSubmission(
+        using viewModel: LoftViewModel,
+        targetSlug: String
+    ) -> Result<PreparedIconSubmission, LoftError> {
+        invalidate()
+        guard let payload = fetchedPayload else {
+            return .success(PreparedIconSubmission(persistedPath: localIconPath, createdManagedFilePath: nil))
+        }
         switch viewModel.persistHexlyIcon(payload, targetSlug: targetSlug) {
-        case let .success(saved): return .success(saved.localIconPath)
-        case let .failure(err): return .failure(err)
+        case let .success(saved):
+            return .success(PreparedIconSubmission(
+                persistedPath: saved.localIconPath,
+                createdManagedFilePath: saved.localIconPath
+            ))
+        case let .failure(err):
+            return .failure(err)
         }
     }
 
-    func cleanupUnusedFile(_ path: String?, viewModel: LoftViewModel) {
-        guard let unused = path,
-              fetchedPayload != nil,
-              !viewModel.services.contains(where: { $0.logoPath == unused }) else {
-            return
-        }
-        try? FileManager.default.removeItem(atPath: unused)
+    func cleanupCreatedFile(_ submission: PreparedIconSubmission, viewModel: LoftViewModel) {
+        guard let created = submission.createdManagedFilePath else { return }
+        viewModel.cleanupUnreferencedManagedIcon(atPath: created)
     }
 }
 
@@ -169,6 +181,7 @@ struct ServiceIconPickerSection: View {
     let placeholder: String
     @Bindable var state: ServiceIconPickerState
     var resetStatus: String?
+    var isDisabled: Bool = false
     let onFetch: () -> Void
     let onChooseLocal: () -> Void
 
@@ -184,6 +197,7 @@ struct ServiceIconPickerSection: View {
                         .buttonStyle(.plain)
                         .font(LoftPalette.micro)
                         .foregroundStyle(LoftPalette.muted)
+                        .disabled(isDisabled)
                 }
             }
             HStack(spacing: 8) {
@@ -195,14 +209,17 @@ struct ServiceIconPickerSection: View {
                     }
                 ))
                 .loftField(height: 32)
+                .disabled(isDisabled)
                 Button(state.isFetching ? "Fetching…" : "Fetch Icon", action: onFetch)
                     .buttonStyle(LoftButtonStyle(role: .secondary, compact: true))
                     .disabled(
-                        state.isFetching || state.githubRepoText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        isDisabled
+                            || state.isFetching
+                            || state.githubRepoText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     )
                 Button("Local…", action: onChooseLocal)
                     .buttonStyle(LoftButtonStyle(role: .secondary, compact: true))
-                    .disabled(state.isFetching)
+                    .disabled(isDisabled || state.isFetching)
             }
             if let status = state.statusText {
                 Text(status)

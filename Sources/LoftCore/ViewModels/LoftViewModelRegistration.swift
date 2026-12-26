@@ -57,6 +57,19 @@ extension LoftViewModel {
         )
     }
 
+    public func cleanupUnreferencedManagedIcon(atPath path: String) {
+        let canonicalIconsDir = ServiceMatcher.canonicalPath(context.paths.iconsDir.path)
+        let prefix = canonicalIconsDir.hasSuffix("/") ? canonicalIconsDir : "\(canonicalIconsDir)/"
+        let canonicalTarget = ServiceMatcher.canonicalPath(path)
+        guard canonicalTarget.hasPrefix(prefix) else { return }
+        let referenced = services.contains { svc in
+            guard let logo = svc.logoPath else { return false }
+            return logo == path || ServiceMatcher.canonicalPath(logo) == canonicalTarget
+        }
+        guard !referenced else { return }
+        try? FileManager.default.removeItem(atPath: canonicalTarget)
+    }
+
     public func fetchHexlyIcon(
         ownerRepo: String,
         targetSlug: String

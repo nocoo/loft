@@ -101,6 +101,7 @@ struct EditServiceSheetView: View {
                 placeholder: "GitHub owner/repo",
                 state: iconState,
                 resetStatus: "Reset to automatic project/runtime icon.",
+                isDisabled: isSaving,
                 onFetch: {
                     iconState.fetchPreview(
                         using: viewModel,
@@ -172,9 +173,9 @@ private extension EditServiceSheetView {
         case let .success(parsed): ports = parsed
         case let .failure(err): localError = err.message; return
         }
-        let persistedPath: String?
-        switch iconState.resolveLogoPath(using: viewModel, targetSlug: service.id) {
-        case let .success(path): persistedPath = path
+        let iconSubmission: PreparedIconSubmission
+        switch iconState.prepareForSubmission(using: viewModel, targetSlug: service.id) {
+        case let .success(prepared): iconSubmission = prepared
         case let .failure(err): localError = err.message; return
         }
         let trimmedName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -185,7 +186,7 @@ private extension EditServiceSheetView {
         updated.command = args
         updated.expectedPorts = ports
         updated.url = trimmedURL.isEmpty ? nil : trimmedURL
-        updated.logoPath = persistedPath
+        updated.logoPath = iconSubmission.persistedPath
         updated.autoStartWithLoft = autoStartWithLoft
 
         localError = nil
@@ -197,7 +198,7 @@ private extension EditServiceSheetView {
             case .success:
                 dismiss()
             case let .failure(err):
-                iconState.cleanupUnusedFile(persistedPath, viewModel: viewModel)
+                iconState.cleanupCreatedFile(iconSubmission, viewModel: viewModel)
                 localError = err.message
             }
         }
