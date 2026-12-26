@@ -61,6 +61,9 @@ struct BuildContext {
     let childrenByPPID: [Int32: [Int32]]
     let roles: [Int32: NodeBoundaryRole]
     let managedServiceByRootPID: [Int32: ServiceDefinition]
+    let registeredLaunchdLabels: Set<String>
+    let expandedProjectRoots: [String]
+    let originLookup: OriginLookup
     let launchdSnapshot: LaunchdSnapshot
     let services: [ServiceDefinition]
     let caddyRoutesByPort: [Int: [CaddyRoute]]
@@ -81,7 +84,9 @@ struct BuildContext {
         homeDirectory: String
     ) {
         var pidMap: [Int32: RawProcessInfo] = [:]
+        pidMap.reserveCapacity(processes.count)
         var childrenMap: [Int32: [Int32]] = [:]
+        childrenMap.reserveCapacity(processes.count / 2)
         for proc in processes {
             pidMap[proc.pid] = proc
             childrenMap[proc.ppid, default: []].append(proc.pid)
@@ -98,7 +103,13 @@ struct BuildContext {
         self.caddyRoutesByPort = Self.indexLocalCaddyRoutes(caddyRoutes)
         let managedMap = Self.resolveManagedRoots(pidStates: pidStates, pidMap: pidMap, services: services)
         self.managedServiceByRootPID = managedMap
-        let registeredLaunchdLabels = Set(services.filter { $0.mode == .launchd }.map(\.launchd.label))
+        let registeredLabels = Set(services.filter { $0.mode == .launchd }.map(\.launchd.label))
+        self.registeredLaunchdLabels = registeredLabels
+        self.expandedProjectRoots = ProjectEnricher.expandProjectRoots(
+            config.ownership.projectRoots,
+            homeDirectory: homeDirectory
+        )
+        self.originLookup = OriginLookup(config: config.ownership)
         let effectiveLaunchers = Set(config.ownership.launchers.map { $0.lowercased() })
             .union(OwnershipConfig.default.launchers.map { $0.lowercased() })
         self.roles = Self.resolveAllRoles(
@@ -107,7 +118,7 @@ struct BuildContext {
             context: RoleResolutionContext(
                 selfPID: selfPID,
                 managedRootPIDs: Set(managedMap.keys),
-                registeredLaunchdLabels: registeredLaunchdLabels,
+                registeredLaunchdLabels: registeredLabels,
                 launcherNames: effectiveLaunchers
             )
         )
@@ -117,9 +128,11 @@ struct BuildContext {
         var triggerPIDs = Set(byPID.values.filter { !$0.listeningSockets.isEmpty }.map(\.pid))
         triggerPIDs.formUnion(managedServiceByRootPID.keys)
         for (pid, job) in launchdSnapshot.jobsByPID where !job.isApplicationGUI && byPID[pid] != nil {
-            if roles[pid] != .launcherHost {
-                triggerPIDs.insert(pid)
+            if roles[pid] == .launcherHost { continue }
+            if LaunchdInspector.isSystemLabel(job.label) && !registeredLaunchdLabels.contains(job.label) {
+                continue
             }
+            triggerPIDs.insert(pid)
         }
 
         var rootCandidates: [Int32: Bool] = [:]

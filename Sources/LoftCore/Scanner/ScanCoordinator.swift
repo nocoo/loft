@@ -101,6 +101,10 @@ public actor ScanCoordinator {
         self.clock = clock
     }
 
+    public func quickCaddyListeningPorts() -> Set<Int> {
+        processScanner.scanCaddyListeningPorts()
+    }
+
     public func currentHistorySnapshot() -> DaemonHistorySnapshot {
         alertEvaluator.historySnapshot(nowNs: clock.nowUptimeNs(), nowDate: clock.nowDate(), lastAlerts: lastAlerts)
     }
@@ -146,29 +150,19 @@ public actor ScanCoordinator {
     ) async -> ScanSnapshot {
         generation += 1
         let nowNs = clock.nowUptimeNs()
+        let caddyPrefetch = startCaddyPrefetchIfNeeded(config: config.caddy, options: options, nowNs: nowNs)
         refreshLaunchdIfNeeded(
             force: options.forceRefreshLaunchd,
             awaitRefresh: options.awaitExternalRefresh || options.forceRefreshLaunchd,
             nowNs: nowNs
         )
 
-        let managedPIDs = Self.activeManagedPIDs(pidStates)
-        let launchdPIDs = Set(cachedLaunchd.jobsByPID.keys)
-        let hints = ProcessBoundaryHints(
-            managedRootPIDs: managedPIDs,
-            launchdJobPIDs: launchdPIDs,
-            launcherNames: Set(config.ownership.launchers.map { $0.lowercased() })
-        )
-        let rawScan = processScanner.scan(
-            includeDetailsForNonListeners: managedPIDs.union(launchdPIDs),
-            boundaryHints: hints
-        )
-
-        await refreshCaddyIfNeeded(
+        let rawScan = runRawProcessScan(config: config, services: services, pidStates: pidStates)
+        let caddyPorts = Self.caddyListeningPorts(in: rawScan.processes)
+        await finishCaddyRefresh(
             config: config.caddy,
-            caddyPorts: Self.caddyListeningPorts(in: rawScan.processes),
-            force: options.forceRefreshCaddy,
-            awaitRefresh: options.awaitExternalRefresh || options.forceRefreshCaddy,
+            caddyPorts: caddyPorts,
+            prefetch: caddyPrefetch,
             nowNs: nowNs
         )
 
@@ -198,12 +192,87 @@ public actor ScanCoordinator {
         )
     }
 
+    private struct CaddyPrefetch {
+        let needsRefresh: Bool
+        let task: Task<Result<Data, Error>?, Never>?
+    }
+
+    private func startCaddyPrefetchIfNeeded(
+        config: CaddyConfig,
+        options: ScanRunOptions,
+        nowNs: UInt64
+    ) -> CaddyPrefetch {
+        let needsRefresh = shouldRefreshCaddy(config: config, force: options.forceRefreshCaddy, nowNs: nowNs)
+        let awaitCaddy = options.awaitExternalRefresh || options.forceRefreshCaddy
+        guard needsRefresh, awaitCaddy else {
+            return CaddyPrefetch(needsRefresh: needsRefresh, task: nil)
+        }
+        let client = caddyClient
+        let task = Task.detached(priority: .userInitiated) {
+            await client.fetchRawServersData(config: config)
+        }
+        return CaddyPrefetch(needsRefresh: true, task: task)
+    }
+
+    private func finishCaddyRefresh(
+        config: CaddyConfig,
+        caddyPorts: Set<Int>,
+        prefetch: CaddyPrefetch,
+        nowNs: UInt64
+    ) async {
+        if let task = prefetch.task {
+            let rawResult = await task.value
+            cachedCaddy = caddyClient.buildStatus(
+                config: config,
+                rawResult: rawResult,
+                caddyListeningPorts: caddyPorts
+            )
+            lastCaddyRefreshNs = nowNs
+        } else if prefetch.needsRefresh {
+            scheduleBackgroundCaddyRefresh(config: config, caddyPorts: caddyPorts, nowNs: nowNs)
+        }
+    }
+
+    private func runRawProcessScan(
+        config: LoftConfig,
+        services: [ServiceDefinition],
+        pidStates: [String: RuntimePidState]
+    ) -> ProcessScanResult {
+        let managedPIDs = Self.activeManagedPIDs(pidStates)
+        let registeredLabels = Set(services.filter { $0.mode == .launchd }.map(\.launchd.label))
+        let launchdPIDs = Self.relevantLaunchdPIDs(in: cachedLaunchd, registeredLabels: registeredLabels)
+        let effectiveLaunchers = Set(config.ownership.launchers.map { $0.lowercased() })
+            .union(OwnershipConfig.default.launchers.map { $0.lowercased() })
+        let hints = ProcessBoundaryHints(
+            managedRootPIDs: managedPIDs,
+            launchdJobPIDs: launchdPIDs,
+            launcherNames: effectiveLaunchers
+        )
+        return processScanner.scan(
+            includeDetailsForNonListeners: managedPIDs.union(launchdPIDs),
+            boundaryHints: hints
+        )
+    }
+
+    private static func relevantLaunchdPIDs(
+        in snap: LaunchdSnapshot,
+        registeredLabels: Set<String>
+    ) -> Set<Int32> {
+        var pids = Set<Int32>()
+        for (pid, job) in snap.jobsByPID where !job.isApplicationGUI {
+            if !LaunchdInspector.isSystemLabel(job.label) || registeredLabels.contains(job.label) {
+                pids.insert(pid)
+            }
+        }
+        return pids
+    }
+
     private func refreshLaunchdIfNeeded(force: Bool, awaitRefresh: Bool, nowNs: UInt64) {
         let initialLoad = lastLaunchdRefreshNs == 0
         let stale = initialLoad || (nowNs - lastLaunchdRefreshNs) > 10_000_000_000
         guard force || stale else { return }
         if awaitRefresh || initialLoad {
-            cachedLaunchd = launchdInspector.refresh(queryPrintForRunning: force)
+            cachedLaunchd = launchdInspector.refresh(queryPrintForRunning: false)
             lastLaunchdRefreshNs = nowNs
             return
         }
@@ -222,21 +291,12 @@ public actor ScanCoordinator {
         launchdRefreshInFlight = false
     }
 
-    private func refreshCaddyIfNeeded(
-        config: CaddyConfig,
-        caddyPorts: Set<Int>,
-        force: Bool,
-        awaitRefresh: Bool,
-        nowNs: UInt64
-    ) async {
+    private func shouldRefreshCaddy(config: CaddyConfig, force: Bool, nowNs: UInt64) -> Bool {
         let refreshNs = UInt64(config.routeRefreshSec) * 1_000_000_000
-        let stale = lastCaddyRefreshNs == 0 || (nowNs - lastCaddyRefreshNs) > refreshNs
-        guard force || stale else { return }
-        if awaitRefresh {
-            cachedCaddy = await caddyClient.fetchStatus(config: config, caddyListeningPorts: caddyPorts)
-            lastCaddyRefreshNs = nowNs
-            return
-        }
+        return force || lastCaddyRefreshNs == 0 || (nowNs - lastCaddyRefreshNs) > refreshNs
+    }
+
+    private func scheduleBackgroundCaddyRefresh(config: CaddyConfig, caddyPorts: Set<Int>, nowNs: UInt64) {
         guard !caddyRefreshInFlight else { return }
         caddyRefreshInFlight = true
         let client = caddyClient
@@ -278,7 +338,7 @@ public actor ScanCoordinator {
     private static func caddyListeningPorts(in processes: [RawProcessInfo]) -> Set<Int> {
         var ports = Set<Int>()
         for proc in processes {
-            let name = proc.executablePath.map { URL(fileURLWithPath: $0).lastPathComponent.lowercased() }
+            let name = proc.executablePath.map(PathString.lastComponent)?.lowercased()
                 ?? proc.comm.lowercased()
             if name == "caddy" {
                 ports.formUnion(proc.listeningSockets.map(\.port))

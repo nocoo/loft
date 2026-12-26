@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public struct ProcessIdentity: Sendable, Codable, Equatable, Hashable {
@@ -271,5 +272,108 @@ public struct ProcessTree: Sendable, Codable, Equatable, Identifiable {
         self.launchdLabel = launchdLabel
         self.launchdStateUnknown = launchdStateUnknown
         self.unverifiedChain = unverifiedChain
+    }
+}
+
+public struct MachTimebase: Sendable, Equatable {
+    public let numer: UInt32
+    public let denom: UInt32
+
+    public init(numer: UInt32, denom: UInt32) {
+        self.numer = numer
+        self.denom = max(denom, 1)
+    }
+
+    public static let system: MachTimebase = {
+        var info = mach_timebase_info_data_t()
+        mach_timebase_info(&info)
+        return MachTimebase(numer: info.numer, denom: info.denom)
+    }()
+
+    public func ticksToNs(_ ticks: UInt64) -> UInt64 {
+        let (quot, rem) = ticks.quotientAndRemainder(dividingBy: UInt64(denom))
+        return quot &* UInt64(numer) &+ (rem &* UInt64(numer)) / UInt64(denom)
+    }
+}
+
+public protocol ProcessSnapshotProvider: Sendable {
+    func scan(
+        includeDetailsForNonListeners: Set<Int32>,
+        boundaryHints: ProcessBoundaryHints
+    ) -> ProcessScanResult
+    func scanCaddyListeningPorts() -> Set<Int>
+}
+
+public extension ProcessSnapshotProvider {
+    func scanCaddyListeningPorts() -> Set<Int> {
+        let raw = scan(includeDetailsForNonListeners: [], boundaryHints: ProcessBoundaryHints())
+        var ports = Set<Int>()
+        for proc in raw.processes {
+            let name = proc.executablePath.map(PathString.lastComponent)?.lowercased() ?? proc.comm.lowercased()
+            if name == "caddy" {
+                ports.formUnion(proc.listeningSockets.map(\.port))
+            }
+        }
+        return ports
+    }
+}
+
+public enum PathString {
+    public static func lastComponent(_ path: String) -> String {
+        var end = path.endIndex
+        while end > path.startIndex, path[path.index(before: end)] == "/" {
+            end = path.index(before: end)
+        }
+        guard end > path.startIndex else { return path.isEmpty ? "" : "/" }
+        let slice = path[..<end]
+        if let slash = slice.lastIndex(of: "/") {
+            return String(slice[slice.index(after: slash)..<end])
+        }
+        return String(slice)
+    }
+}
+
+public struct ProcessBoundaryHints: Sendable {
+    public let selfPID: Int32
+    public let managedRootPIDs: Set<Int32>
+    public let launchdJobPIDs: Set<Int32>
+    public let launcherNames: Set<String>
+
+    public init(
+        selfPID: Int32 = ProcessInfo.processInfo.processIdentifier,
+        managedRootPIDs: Set<Int32> = [],
+        launchdJobPIDs: Set<Int32> = [],
+        launcherNames: Set<String> = []
+    ) {
+        self.selfPID = selfPID
+        self.managedRootPIDs = managedRootPIDs
+        self.launchdJobPIDs = launchdJobPIDs
+        self.launcherNames = launcherNames
+    }
+}
+
+public struct ProcessScanResult: Sendable {
+    public let processes: [RawProcessInfo]
+    public let coverage: ScanCoverage
+    public let capturedAtMonoNs: UInt64
+
+    public init(processes: [RawProcessInfo], coverage: ScanCoverage, capturedAtMonoNs: UInt64) {
+        self.processes = processes
+        self.coverage = coverage
+        self.capturedAtMonoNs = capturedAtMonoNs
+    }
+}
+
+public struct SocketEndpoint: Sendable, Equatable {
+    public let port: Int
+    public let address: String
+    public let isIPv4: Bool
+    public let isIPv6: Bool
+
+    public init(port: Int, address: String, isIPv4: Bool, isIPv6: Bool) {
+        self.port = port
+        self.address = address
+        self.isIPv4 = isIPv4
+        self.isIPv6 = isIPv6
     }
 }

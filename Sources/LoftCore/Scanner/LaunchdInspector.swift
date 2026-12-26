@@ -86,11 +86,13 @@ public protocol LaunchctlExecuting: Sendable {
 }
 
 public struct SystemLaunchctlExecutor: LaunchctlExecuting {
+    private static let launchctlURL = URL(fileURLWithPath: "/bin/launchctl")
+
     public init() {}
 
     public func run(arguments: [String], timeoutSec: TimeInterval = 2.0) -> Result<CommandOutput, LoftError> {
         let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        proc.executableURL = Self.launchctlURL
         proc.arguments = arguments
         let outPipe = Pipe()
         let errPipe = Pipe()
@@ -155,6 +157,16 @@ public final class LaunchdInspector: @unchecked Sendable {
     private let executor: any LaunchctlExecuting
     private let launchAgentsDir: URL
     private let uid: UInt32
+    private let cacheLock = NSLock()
+    private var cachedDirMtimeSec: Int64?
+    private var cachedDirMtimeNsec: Int64?
+    private var cachedPlistJobs: [String: LaunchdJobInfo] = [:]
+    private var printPropsCache: [PrintCacheKey: PrintProperties] = [:]
+
+    private struct PrintCacheKey: Hashable {
+        let label: String
+        let pid: Int32
+    }
 
     public init(
         executor: any LaunchctlExecuting = SystemLaunchctlExecutor(),
@@ -172,40 +184,40 @@ public final class LaunchdInspector: @unchecked Sendable {
         }
     }
 
-    private static let systemLabelPrefixes = ["com.apple.", "com.openssh."]
+    public static let systemLabelPrefixes = ["com.apple.", "com.openssh."]
+
+    public static func isSystemLabel(_ label: String) -> Bool {
+        systemLabelPrefixes.contains { label.hasPrefix($0) }
+    }
 
     private static func shouldQueryPrint(row: ListRow, existing: LaunchdJobInfo?) -> Bool {
         guard row.pid != nil, !row.isApplicationGUI else { return false }
-        if systemLabelPrefixes.contains(where: { row.label.hasPrefix($0) }) { return false }
+        if isSystemLabel(row.label) { return false }
         guard let existing else { return true }
         return !existing.hasKeepAlive && !existing.hasRunAtLoad
     }
 
     private func refreshSnapshot(queryPrintForRunning: Bool) -> LaunchdSnapshot {
-        let plistJobs = scanPlistFiles()
+        let plistJobs = scanPlistFilesCached()
         guard case let .success(listResult) = executor.run(arguments: ["list"], timeoutSec: 2.0),
               listResult.exitCode == 0 else {
             return LaunchdSnapshot(availability: .unavailable, jobsByPID: [:], jobsByLabel: plistJobs)
         }
 
         let rows = Self.parseLaunchctlListAll(listResult.stdout)
+        let fetchedProps = queryPrintForRunning
+            ? fetchMissingPrintProperties(rows: rows, plistJobs: plistJobs)
+            : [:]
         var byPID: [Int32: LaunchdJobInfo] = [:]
+        byPID.reserveCapacity(rows.count)
         var byLabel = plistJobs
+        byLabel.reserveCapacity(rows.count + plistJobs.count)
 
         for row in rows {
-            var existing = byLabel[row.label]
-            var keepAlive = existing?.hasKeepAlive ?? false
-            var runAtLoad = existing?.hasRunAtLoad ?? false
-            if queryPrintForRunning, Self.shouldQueryPrint(row: row, existing: existing) {
-                if case let .success(printOut) = executor.run(
-                    arguments: ["print", "gui/\(uid)/\(row.label)"],
-                    timeoutSec: 1.0
-                ), printOut.exitCode == 0 {
-                    let props = Self.parseLaunchctlPrintProperties(printOut.stdout)
-                    keepAlive = keepAlive || props.hasKeepAlive
-                    runAtLoad = runAtLoad || props.hasRunAtLoad
-                }
-            }
+            let existing = byLabel[row.label]
+            let fetched = row.pid.flatMap { fetchedProps[PrintCacheKey(label: row.label, pid: $0)] }
+            let keepAlive = (existing?.hasKeepAlive ?? false) || (fetched?.hasKeepAlive ?? false)
+            let runAtLoad = (existing?.hasRunAtLoad ?? false) || (fetched?.hasRunAtLoad ?? false)
             let merged = LaunchdJobInfo(
                 label: row.label,
                 pid: row.pid,
@@ -223,9 +235,61 @@ public final class LaunchdInspector: @unchecked Sendable {
             if let pid = row.pid {
                 byPID[pid] = merged
             }
-            existing = merged
         }
         return LaunchdSnapshot(availability: .available, jobsByPID: byPID, jobsByLabel: byLabel)
+    }
+
+    private final class PrintResultsBox: @unchecked Sendable {
+        private let lock = NSLock()
+        var entries: [PrintCacheKey: PrintProperties] = [:]
+
+        func set(_ key: PrintCacheKey, value: PrintProperties) {
+            lock.lock()
+            entries[key] = value
+            lock.unlock()
+        }
+    }
+
+    private func fetchMissingPrintProperties(
+        rows: [ListRow],
+        plistJobs: [String: LaunchdJobInfo]
+    ) -> [PrintCacheKey: PrintProperties] {
+        var needed: [PrintCacheKey] = []
+        var activeKeys = Set<PrintCacheKey>()
+        var result: [PrintCacheKey: PrintProperties] = [:]
+
+        cacheLock.lock()
+        for row in rows {
+            guard let pid = row.pid, Self.shouldQueryPrint(row: row, existing: plistJobs[row.label]) else { continue }
+            let key = PrintCacheKey(label: row.label, pid: pid)
+            activeKeys.insert(key)
+            if let cached = printPropsCache[key] {
+                result[key] = cached
+            } else {
+                needed.append(key)
+            }
+        }
+        printPropsCache = printPropsCache.filter { activeKeys.contains($0.key) }
+        cacheLock.unlock()
+
+        guard !needed.isEmpty else { return result }
+        let pending = needed
+        let box = PrintResultsBox()
+        DispatchQueue.concurrentPerform(iterations: pending.count) { idx in
+            let key = pending[idx]
+            guard case let .success(printOut) = executor.run(
+                arguments: ["print", "gui/\(uid)/\(key.label)"],
+                timeoutSec: 1.0
+            ), printOut.exitCode == 0 else { return }
+            box.set(key, value: Self.parseLaunchctlPrintProperties(printOut.stdout))
+        }
+        cacheLock.lock()
+        for (key, props) in box.entries {
+            printPropsCache[key] = props
+            result[key] = props
+        }
+        cacheLock.unlock()
+        return result
     }
 
     public static func parseLaunchctlList(_ output: String) -> [Int32: ListRow] {
@@ -294,6 +358,35 @@ public final class LaunchdInspector: @unchecked Sendable {
             standardOutPath: plist["StandardOutPath"] as? String,
             standardErrorPath: plist["StandardErrorPath"] as? String
         )
+    }
+
+    private func scanPlistFilesCached() -> [String: LaunchdJobInfo] {
+        var st = stat()
+        guard stat(launchAgentsDir.path, &st) == 0 else {
+            cacheLock.lock()
+            cachedDirMtimeSec = nil
+            cachedDirMtimeNsec = nil
+            cachedPlistJobs = [:]
+            cacheLock.unlock()
+            return [:]
+        }
+        let sec = Int64(st.st_mtimespec.tv_sec)
+        let nsec = Int64(st.st_mtimespec.tv_nsec)
+        cacheLock.lock()
+        if cachedDirMtimeSec == sec && cachedDirMtimeNsec == nsec {
+            let hit = cachedPlistJobs
+            cacheLock.unlock()
+            return hit
+        }
+        cacheLock.unlock()
+
+        let scanned = scanPlistFiles()
+        cacheLock.lock()
+        cachedDirMtimeSec = sec
+        cachedDirMtimeNsec = nsec
+        cachedPlistJobs = scanned
+        cacheLock.unlock()
+        return scanned
     }
 
     private func scanPlistFiles() -> [String: LaunchdJobInfo] {

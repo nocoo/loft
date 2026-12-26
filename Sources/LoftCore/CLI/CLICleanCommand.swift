@@ -68,7 +68,7 @@ extension CLIApplication {
         var opts = CleanCommandOptions()
         opts.agentIdleSec = thresholdSec
         opts.dryRun = true
-        let env = try await scanFresh(context: context)
+        let env = try await scanFresh(context: context, checkDaemon: true)
         let daemonHistory = try await resolveCleanHistory(
             opts: opts,
             env: env,
@@ -96,7 +96,7 @@ extension CLIApplication {
         _ opts: CleanCommandOptions,
         context: CLIRuntimeContext
     ) async throws -> CleanResultData {
-        let env = try await scanFresh(context: context)
+        let env = try await scanFresh(context: context, checkDaemon: true)
         let thresholdSec = opts.agentIdleSec ?? 4 * 3600
         let daemonHistory = try await resolveCleanHistory(
             opts: opts,

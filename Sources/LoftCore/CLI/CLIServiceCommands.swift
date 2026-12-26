@@ -54,14 +54,14 @@ extension CLIApplication {
         id: String,
         context: CLIRuntimeContext
     ) async throws -> ResolvedServiceState {
-        let env = try await scanFresh(context: context)
+        let env = try await scanFresh(context: context, checkDaemon: true)
         guard let svc = env.services.first(where: { $0.id == id }) else {
             throw LoftError(code: .notFound, message: "Service '\(id)' is not registered.")
         }
         let pidState = loadPidStates(paths: context.paths, services: [svc])[id]
         let effPath = context.pathResolver.effectivePath(override: env.config.ownership.loginPathOverride)
         let exe = svc.command.first.flatMap { context.pathResolver.resolveExecutable($0, path: effPath, cwd: svc.cwd) }
-        let launchdSnap = context.launchdInspector.refresh(queryPrintForRunning: true)
+        let launchdSnap = context.launchdInspector.refresh(queryPrintForRunning: false)
         let report = ServiceMatcher.evaluateState(
             service: svc,
             groups: env.snapshot.groups,

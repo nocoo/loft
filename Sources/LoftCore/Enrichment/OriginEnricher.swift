@@ -1,6 +1,21 @@
 import Foundation
 
+public struct OriginLookup: Sendable {
+    public let agentSet: Set<String>
+    public let terminalSet: Set<String>
+
+    public init(config: OwnershipConfig) {
+        let agents = Set(config.codingAgents.map { $0.lowercased() })
+        self.agentSet = agents
+        self.terminalSet = Set(config.launchers.map { $0.lowercased() })
+            .union(OwnershipConfig.default.launchers.map { $0.lowercased() })
+            .subtracting(agents)
+    }
+}
+
 public enum OriginEnricher {
+    private static let shellSet: Set<String> = ["zsh", "bash", "fish", "sh", "nu"]
+
     public static func resolve(
         rootPID: Int32,
         byPID: [Int32: RawProcessInfo],
@@ -8,12 +23,25 @@ public enum OriginEnricher {
         launchdSnapshot: LaunchdSnapshot,
         config: OwnershipConfig
     ) -> OriginInfo {
+        resolve(
+            rootPID: rootPID,
+            byPID: byPID,
+            roles: roles,
+            launchdSnapshot: launchdSnapshot,
+            lookup: OriginLookup(config: config)
+        )
+    }
+
+    public static func resolve(
+        rootPID: Int32,
+        byPID: [Int32: RawProcessInfo],
+        roles: [Int32: NodeBoundaryRole],
+        launchdSnapshot: LaunchdSnapshot,
+        lookup: OriginLookup
+    ) -> OriginInfo {
         if let job = launchdSnapshot.jobsByPID[rootPID], !job.isApplicationGUI {
             return OriginInfo(kind: .launchd, label: job.label)
         }
-
-        let agentSet = Set(config.codingAgents.map { $0.lowercased() })
-        let terminalSet = Set(config.launchers.map { $0.lowercased() }).subtracting(agentSet)
 
         var chainNames: [String] = []
         var cur = byPID[rootPID]?.ppid ?? 0
@@ -21,29 +49,21 @@ public enum OriginEnricher {
 
         while cur > 1, !visited.contains(cur), let proc = byPID[cur], chainNames.count < 12 {
             visited.insert(cur)
-            let name = displayName(for: proc)
-            chainNames.append(name)
+            chainNames.append(displayName(for: proc))
             cur = proc.ppid
         }
 
-        for name in chainNames {
-            let lower = name.lowercased()
-            if agentSet.contains(lower) {
-                return OriginInfo(kind: .codingAgent, label: name, ancestorChain: chainNames)
-            }
+        for name in chainNames where lookup.agentSet.contains(name.lowercased()) {
+            return OriginInfo(kind: .codingAgent, label: name, ancestorChain: chainNames)
         }
-        let shellSet: Set<String> = ["zsh", "bash", "fish", "sh", "nu"]
         if let outerHost = chainNames.first(where: {
             let lower = $0.lowercased()
-            return terminalSet.contains(lower) && !shellSet.contains(lower)
+            return lookup.terminalSet.contains(lower) && !shellSet.contains(lower)
         }) {
             return OriginInfo(kind: .terminal, label: outerHost, ancestorChain: chainNames)
         }
-        for name in chainNames {
-            let lower = name.lowercased()
-            if terminalSet.contains(lower) {
-                return OriginInfo(kind: .terminal, label: name, ancestorChain: chainNames)
-            }
+        for name in chainNames where lookup.terminalSet.contains(name.lowercased()) {
+            return OriginInfo(kind: .terminal, label: name, ancestorChain: chainNames)
         }
 
         if let rootProc = byPID[rootPID] {
@@ -60,12 +80,11 @@ public enum OriginEnricher {
 
     private static func displayName(for proc: RawProcessInfo) -> String {
         if let exe = proc.executablePath, let range = exe.range(of: ".app/") {
-            let appPart = String(exe[..<range.lowerBound])
-            let appName = URL(fileURLWithPath: appPart).lastPathComponent
+            let appName = PathString.lastComponent(String(exe[..<range.lowerBound]))
             if !appName.isEmpty { return appName }
         }
         if let exe = proc.executablePath {
-            let base = URL(fileURLWithPath: exe).lastPathComponent
+            let base = PathString.lastComponent(exe)
             if !base.isEmpty { return base }
         }
         return proc.comm.hasPrefix("-") ? String(proc.comm.dropFirst()) : proc.comm

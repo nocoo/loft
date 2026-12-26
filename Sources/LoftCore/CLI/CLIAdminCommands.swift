@@ -162,14 +162,16 @@ extension CLIApplication {
     }
 
     static func runCaddyStatus(json: Bool, context: CLIRuntimeContext) async throws -> CLIExecutionResult {
-        let env = try await scanFresh(context: context)
+        let config = try context.configStore.load()
+        let caddyPorts = await context.scanCoordinator.quickCaddyListeningPorts()
+        let status = await context.caddyClient.fetchStatus(config: config.caddy, caddyListeningPorts: caddyPorts)
         let out = json
             ? CLIJSON.encodeEnvelope(
                 command: "caddy status",
-                data: env.snapshot.caddyStatus,
+                data: status,
                 date: context.clock.nowDate()
             )
-            : CLIOutputFormatter.formatCaddyStatus(env.snapshot.caddyStatus)
+            : CLIOutputFormatter.formatCaddyStatus(status)
         return CLIExecutionResult(exitCode: 0, stdout: out)
     }
 
@@ -178,8 +180,10 @@ extension CLIApplication {
         json: Bool,
         context: CLIRuntimeContext
     ) async throws -> CLIExecutionResult {
-        let env = try await scanFresh(context: context)
-        let routes = env.snapshot.caddyStatus.routes.filter { route in
+        let config = try context.configStore.load()
+        let caddyPorts = await context.scanCoordinator.quickCaddyListeningPorts()
+        let status = await context.caddyClient.fetchStatus(config: config.caddy, caddyListeningPorts: caddyPorts)
+        let routes = status.routes.filter { route in
             portFilter == nil || route.upstreamPort == portFilter
         }
         let out = json
@@ -241,7 +245,7 @@ extension CLIApplication {
         let sockValid = sockBytes <= ConfigPaths.maxSunPathUTF8Bytes
         if !sockValid { issues.append("Socket path exceeds 103 UTF-8 bytes (\(sockBytes)).") }
 
-        let env = try await scanFresh(context: context)
+        let env = try await scanFresh(context: context, checkDaemon: true)
         if !env.snapshot.coverage.isComplete { issues.append("Process scan coverage is incomplete.") }
 
         let pending = ((try? FileManager.default.contentsOfDirectory(

@@ -59,22 +59,36 @@ public enum ProjectRegistrationInspector {
         projectRoots: [String] = [],
         homeDirectory: String = FileManager.default.homeDirectoryForCurrentUser.path
     ) -> ProjectRegistrationPreview {
+        inspect(
+            directory: directory,
+            caddyRoutes: caddyRoutes,
+            expandedProjectRoots: ProjectEnricher.expandProjectRoots(projectRoots, homeDirectory: homeDirectory),
+            homeDirectory: homeDirectory
+        )
+    }
+
+    static func inspect(
+        directory: String,
+        caddyRoutes: [CaddyRoute],
+        expandedProjectRoots: [String],
+        homeDirectory: String
+    ) -> ProjectRegistrationPreview {
         let executionPath = ServiceMatcher.canonicalPath(directory)
         let executionURL = URL(fileURLWithPath: executionPath, isDirectory: true)
         let enclosingProject = ProjectEnricher.enrich(
             cwd: executionPath,
-            projectRoots: projectRoots,
+            expandedProjectRoots: expandedProjectRoots,
             homeDirectory: homeDirectory
         )
         let gitRootPath = enclosingProject?.rootPath
         let folderName = executionURL.lastPathComponent
-        let packageName = readPackageName(at: executionURL)
+        let manifest = ProjectEnricher.readPackageManifest(atPath: executionPath)
         let fallbackName = folderName.isEmpty ? (enclosingProject?.displayName ?? "service") : folderName
-        let displayName = packageName ?? fallbackName
+        let displayName = manifest.name ?? fallbackName
         let slug = sanitizeSlug(folderName.isEmpty ? displayName : folderName)
         let githubRepo = GitRemoteParser.parseGitHubOrigin(at: executionPath)
             ?? gitRootPath.flatMap { GitRemoteParser.parseGitHubOrigin(at: $0) }
-        let scriptOptions = detectPackageScripts(at: executionURL)
+        let scriptOptions = buildScriptOptions(at: executionURL, scripts: manifest.scripts)
         let suggestedCommand = chooseDefaultCommand(at: executionURL, scriptOptions: scriptOptions)
         let selectedScript = scriptOptions.first { $0.command == suggestedCommand }
         let fallbackPorts = detectBasePorts(at: executionURL, slug: slug, caddyRoutes: caddyRoutes)
@@ -145,25 +159,11 @@ public enum ProjectRegistrationInspector {
         return local
     }
 
-    private static func readPackageName(at rootURL: URL) -> String? {
-        let pkgURL = rootURL.appendingPathComponent("package.json")
-        guard let data = try? Data(contentsOf: pkgURL),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let name = json["name"] as? String else {
-            return nil
-        }
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
-    }
-
-    private static func detectPackageScripts(at rootURL: URL) -> [ProjectScriptOption] {
-        let pkgURL = rootURL.appendingPathComponent("package.json")
-        guard let data = try? Data(contentsOf: pkgURL),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let scripts = json["scripts"] as? [String: String],
-              !scripts.isEmpty else {
-            return []
-        }
+    private static func buildScriptOptions(
+        at rootURL: URL,
+        scripts: [String: String]
+    ) -> [ProjectScriptOption] {
+        guard !scripts.isEmpty else { return [] }
         let runner = detectJSRunner(at: rootURL)
         let orderedKeys = trustedLaunchScripts.filter { scripts[$0] != nil }
             + scripts.keys.filter { !trustedLaunchScripts.contains($0) }.sorted()

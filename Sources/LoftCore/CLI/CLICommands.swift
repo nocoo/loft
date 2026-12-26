@@ -170,13 +170,14 @@ public enum CLIApplication {
     static func scanFresh(
         context: CLIRuntimeContext,
         sampleSec: Int? = nil,
-        noCaddy: Bool = false
+        noCaddy: Bool = false,
+        checkDaemon: Bool = false
     ) async throws -> FreshScanEnvironment {
         var config = try context.configStore.load()
         if noCaddy { config.caddy.enabled = false }
         let services = try context.serviceStore.load().services
         let pidStates = loadPidStates(paths: context.paths, services: services)
-        let daemonOnline = await context.socketClient.ping()
+        let daemonOnline = checkDaemon ? await context.socketClient.ping() : false
 
         var snap = await context.scanCoordinator.runOnce(
             config: config,
@@ -312,7 +313,7 @@ public enum CLIApplication {
         json: Bool,
         context: CLIRuntimeContext
     ) async throws -> CLIExecutionResult {
-        let env = try await scanFresh(context: context, sampleSec: sampleSec)
+        let env = try await scanFresh(context: context, sampleSec: sampleSec, checkDaemon: true)
         let alerts: [AlertItem]
         if env.daemonOnline, let history = await fetchDaemonHistory(context: context) {
             alerts = history.alerts

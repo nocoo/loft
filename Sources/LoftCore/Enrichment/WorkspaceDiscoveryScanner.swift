@@ -136,7 +136,7 @@ public enum WorkspaceDiscoveryScanner {
             registeredPaths: Set(registeredServices.map { ServiceMatcher.canonicalPath($0.cwd) }),
             ignoredPaths: Set(ignoredDirectories.map { expandDirectoryPath($0, homeDirectory: homeDirectory) }),
             caddyRoutes: caddyRoutes,
-            projectRoots: projectRoots,
+            expandedProjectRoots: ProjectEnricher.expandProjectRoots(projectRoots, homeDirectory: homeDirectory),
             homeDirectory: homeDirectory
         )
         var state = ScanAccumulator(usedIDs: Set(registeredServices.map(\.id)))
@@ -166,7 +166,7 @@ private struct ScanContext {
     let registeredPaths: Set<String>
     let ignoredPaths: Set<String>
     let caddyRoutes: [CaddyRoute]
-    let projectRoots: [String]
+    let expandedProjectRoots: [String]
     let homeDirectory: String
 }
 
@@ -180,6 +180,23 @@ private struct ScanAccumulator {
     var skippedIgnored = 0
 }
 
+private struct InspectedCandidate: Sendable {
+    let preview: ProjectRegistrationPreview
+    let hasTrusted: Bool
+    let matchedURL: String?
+}
+
+private final class PreviewResultsBox: @unchecked Sendable {
+    private let lock = NSLock()
+    var entries: [Int: InspectedCandidate] = [:]
+
+    func set(_ index: Int, value: InspectedCandidate) {
+        lock.lock()
+        entries[index] = value
+        lock.unlock()
+    }
+}
+
 private extension WorkspaceDiscoveryScanner {
     static func scanChildren(
         of basePath: String,
@@ -187,6 +204,7 @@ private extension WorkspaceDiscoveryScanner {
         context: ScanContext,
         state: inout ScanAccumulator
     ) {
+        var toInspect: [String] = []
         for childPath in directChildDirectories(of: basePath, fileManager: fileManager) {
             let canonical = ServiceMatcher.canonicalPath(childPath)
             if context.registeredPaths.contains(canonical) {
@@ -197,78 +215,49 @@ private extension WorkspaceDiscoveryScanner {
                 state.skippedIgnored += 1
                 continue
             }
-            state.inspectedCount += 1
-            if let candidate = evaluateProject(
-                directory: canonical,
-                usedIDs: &state.usedIDs,
-                caddyRoutes: context.caddyRoutes,
-                projectRoots: context.projectRoots,
-                homeDirectory: context.homeDirectory
-            ) {
-                state.candidates.append(candidate)
-            }
+            toInspect.append(canonical)
+        }
+        state.inspectedCount += toInspect.count
+        guard !toInspect.isEmpty else { return }
+
+        let paths = toInspect
+        let box = PreviewResultsBox()
+        let routes = context.caddyRoutes
+        let roots = context.expandedProjectRoots
+        let home = context.homeDirectory
+        DispatchQueue.concurrentPerform(iterations: paths.count) { idx in
+            let preview = ProjectRegistrationInspector.inspect(
+                directory: paths[idx],
+                caddyRoutes: routes,
+                expandedProjectRoots: roots,
+                homeDirectory: home
+            )
+            let hasTrusted = preview.scriptOptions.contains { trustedScripts.contains($0.name) }
+            let matchedURL = matchCaddyURL(slug: preview.suggestedID, ports: preview.suggestedPorts, routes: routes)
+            guard hasTrusted || matchedURL != nil else { return }
+            box.set(idx, value: InspectedCandidate(preview: preview, hasTrusted: hasTrusted, matchedURL: matchedURL))
+        }
+
+        for idx in paths.indices {
+            guard let hit = box.entries[idx] else { continue }
+            state.candidates.append(buildCandidate(
+                preview: hit.preview,
+                hasTrustedScript: hit.hasTrusted,
+                matchedURL: hit.matchedURL,
+                usedIDs: &state.usedIDs
+            ))
         }
     }
 
-    static func sortCandidates(_ lhs: DiscoveredServiceCandidate, _ rhs: DiscoveredServiceCandidate) -> Bool {
-        if lhs.confidenceRank != rhs.confidenceRank {
-            return lhs.confidenceRank < rhs.confidenceRank
-        }
-        let cmp = lhs.suggestedName.localizedCaseInsensitiveCompare(rhs.suggestedName)
-        if cmp != .orderedSame { return cmp == .orderedAscending }
-        return lhs.rootPath < rhs.rootPath
-    }
-    static func directChildDirectories(of basePath: String, fileManager: FileManager) -> [String] {
-        let baseURL = URL(fileURLWithPath: basePath, isDirectory: true)
-        guard let entries = try? fileManager.contentsOfDirectory(
-            at: baseURL,
-            includingPropertiesForKeys: [.isDirectoryKey, .isHiddenKey],
-            options: [.skipsHiddenFiles]
-        ) else {
-            return []
-        }
-        return entries.compactMap { url in
-            let name = url.lastPathComponent
-            guard !name.hasPrefix("."), name != "node_modules" else { return nil }
-            var isDir: ObjCBool = false
-            guard fileManager.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue else { return nil }
-            return url.path
-        }.sorted()
-    }
-
-    static func evaluateProject(
-        directory: String,
-        usedIDs: inout Set<String>,
-        caddyRoutes: [CaddyRoute],
-        projectRoots: [String],
-        homeDirectory: String
-    ) -> DiscoveredServiceCandidate? {
-        let preview = ProjectRegistrationInspector.inspect(
-            directory: directory,
-            caddyRoutes: caddyRoutes,
-            projectRoots: projectRoots,
-            homeDirectory: homeDirectory
-        )
-        let hasTrustedScript = preview.scriptOptions.contains { trustedScripts.contains($0.name) }
-        let matchedURL = matchCaddyURL(slug: preview.suggestedID, ports: preview.suggestedPorts, routes: caddyRoutes)
-        guard hasTrustedScript || matchedURL != nil else { return nil }
-
+    static func buildCandidate(
+        preview: ProjectRegistrationPreview,
+        hasTrustedScript: Bool,
+        matchedURL: String?,
+        usedIDs: inout Set<String>
+    ) -> DiscoveredServiceCandidate {
         let uniqueID = nextUniqueID(base: preview.suggestedID, usedIDs: &usedIDs)
-        let rank: Int
-        if matchedURL != nil {
-            rank = 0
-        } else if !preview.suggestedPorts.isEmpty {
-            rank = 1
-        } else {
-            rank = 2
-        }
-        let localLogoPath: String?
-        if case let .projectAsset(path, _) = preview.localLogo {
-            localLogoPath = path
-        } else {
-            localLogoPath = nil
-        }
-
+        let rank = matchedURL != nil ? 0 : (!preview.suggestedPorts.isEmpty ? 1 : 2)
+        let localLogoPath: String? = if case let .projectAsset(path, _) = preview.localLogo { path } else { nil }
         return DiscoveredServiceCandidate(
             rootPath: preview.rootPath,
             suggestedID: uniqueID,
@@ -282,6 +271,32 @@ private extension WorkspaceDiscoveryScanner {
             localLogoPath: localLogoPath,
             confidenceRank: rank
         )
+    }
+
+    static func sortCandidates(_ lhs: DiscoveredServiceCandidate, _ rhs: DiscoveredServiceCandidate) -> Bool {
+        if lhs.confidenceRank != rhs.confidenceRank {
+            return lhs.confidenceRank < rhs.confidenceRank
+        }
+        let cmp = lhs.suggestedName.localizedCaseInsensitiveCompare(rhs.suggestedName)
+        if cmp != .orderedSame { return cmp == .orderedAscending }
+        return lhs.rootPath < rhs.rootPath
+    }
+
+    static func directChildDirectories(of basePath: String, fileManager: FileManager) -> [String] {
+        let baseURL = URL(fileURLWithPath: basePath, isDirectory: true)
+        guard let entries = try? fileManager.contentsOfDirectory(
+            at: baseURL,
+            includingPropertiesForKeys: [.isDirectoryKey, .isHiddenKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return []
+        }
+        return entries.compactMap { url in
+            let name = url.lastPathComponent
+            guard !name.hasPrefix("."), name != "node_modules" else { return nil }
+            let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
+            return isDir ? url.path : nil
+        }.sorted()
     }
 
     static func matchCaddyURL(slug: String, ports: [Int], routes: [CaddyRoute]) -> String? {

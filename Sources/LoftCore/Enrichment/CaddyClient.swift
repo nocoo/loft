@@ -38,24 +38,29 @@ public final class CaddyClient: @unchecked Sendable {
         self.transport = transport
     }
 
-    public func fetchStatus(
-        config: CaddyConfig,
-        caddyListeningPorts: Set<Int>
-    ) async -> CaddyStatus {
-        guard config.enabled else {
-            return CaddyStatus(enabled: false, reachable: false, adminURL: config.adminURL)
-        }
+    public func fetchRawServersData(config: CaddyConfig) async -> Result<Data, Error>? {
+        guard config.enabled else { return nil }
         guard let base = URL(string: config.adminURL) else {
-            return CaddyStatus(
-                enabled: true,
-                reachable: false,
-                adminURL: config.adminURL,
-                errorMessage: "Invalid Caddy adminURL"
-            )
+            return .failure(LoftError(code: .runtimeError, message: "Invalid Caddy adminURL"))
         }
         let serversURL = base.appendingPathComponent("config/apps/http/servers")
         do {
-            let data = try await transport.get(url: serversURL, timeoutSec: 0.5)
+            return .success(try await transport.get(url: serversURL, timeoutSec: 0.5))
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    public func buildStatus(
+        config: CaddyConfig,
+        rawResult: Result<Data, Error>?,
+        caddyListeningPorts: Set<Int>
+    ) -> CaddyStatus {
+        guard config.enabled, let rawResult else {
+            return CaddyStatus(enabled: false, reachable: false, adminURL: config.adminURL)
+        }
+        switch rawResult {
+        case let .success(data):
             let routes = Self.parseServersJSON(data, caddyListeningPorts: caddyListeningPorts)
             return CaddyStatus(
                 enabled: true,
@@ -66,7 +71,7 @@ public final class CaddyClient: @unchecked Sendable {
                 routes: routes,
                 lastSuccessAt: Date()
             )
-        } catch {
+        case let .failure(error):
             return CaddyStatus(
                 enabled: true,
                 reachable: false,
@@ -75,6 +80,14 @@ public final class CaddyClient: @unchecked Sendable {
                 errorMessage: error.localizedDescription
             )
         }
+    }
+
+    public func fetchStatus(
+        config: CaddyConfig,
+        caddyListeningPorts: Set<Int>
+    ) async -> CaddyStatus {
+        let raw = await fetchRawServersData(config: config)
+        return buildStatus(config: config, rawResult: raw, caddyListeningPorts: caddyListeningPorts)
     }
 
     public static func parseServersJSON(_ data: Data, caddyListeningPorts: Set<Int>) -> [CaddyRoute] {

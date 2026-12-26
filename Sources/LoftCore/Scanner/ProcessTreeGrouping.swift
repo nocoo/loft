@@ -38,7 +38,7 @@ extension BuildContext {
             byPID: byPID,
             roles: roles,
             launchdSnapshot: launchdSnapshot,
-            config: config.ownership
+            lookup: originLookup
         )
         return ProcessTree(
             root: rootNode,
@@ -61,7 +61,7 @@ extension BuildContext {
     }
 
     func makeNode(from raw: RawProcessInfo, role: NodeBoundaryRole, children: [ProcessNode]) -> ProcessNode {
-        let fallbackName = raw.executablePath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "pid:\(raw.pid)"
+        let fallbackName = raw.executablePath.map(PathString.lastComponent) ?? "pid:\(raw.pid)"
         return ProcessNode(
             pid: raw.pid,
             ppid: raw.ppid,
@@ -178,7 +178,7 @@ extension BuildContext {
                 : (svc.expectedPorts.contains { activePorts.contains($0) } ? .portConflict : .stopped)
             let proj = ProjectEnricher.enrich(
                 cwd: svc.cwd,
-                projectRoots: config.ownership.projectRoots,
+                expandedProjectRoots: expandedProjectRoots,
                 homeDirectory: homeDirectory
             )
             let logo = LogoEnricher.resolve(
@@ -209,6 +209,9 @@ extension BuildContext {
 
 extension BuildContext {
     func computeUniqueExternalMatches(trees: [ProcessTree]) -> ExternalMatchSummary {
+        guard !services.isEmpty else {
+            return ExternalMatchSummary(byTreeID: [:], ambiguousServiceIDs: [])
+        }
         var byTreeID: [String: ServiceDefinition] = [:]
         var ambiguous = Set<String>()
         let unmanagedTrees = trees.filter { matchManagedService(for: $0) == nil }
@@ -308,7 +311,7 @@ extension BuildContext {
         guard let cwd = candidateCWDs.first else { return nil }
         return ProjectEnricher.enrich(
             cwd: cwd,
-            projectRoots: config.ownership.projectRoots,
+            expandedProjectRoots: expandedProjectRoots,
             homeDirectory: homeDirectory
         )
     }
@@ -466,7 +469,7 @@ extension BuildContext {
 
     static func executableBaseName(_ proc: RawProcessInfo) -> String {
         if let exe = proc.executablePath {
-            let name = URL(fileURLWithPath: exe).lastPathComponent
+            let name = PathString.lastComponent(exe)
             if !name.isEmpty { return name }
         }
         return proc.comm.hasPrefix("-") ? String(proc.comm.dropFirst()) : proc.comm
@@ -474,7 +477,7 @@ extension BuildContext {
 
     static func matchesAppBundleName(_ exePath: String?, in names: Set<String>) -> Bool {
         guard let exePath, let range = exePath.range(of: ".app/") else { return false }
-        let appName = URL(fileURLWithPath: String(exePath[..<range.lowerBound])).lastPathComponent.lowercased()
+        let appName = PathString.lastComponent(String(exePath[..<range.lowerBound])).lowercased()
         return names.contains(appName)
     }
 }

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public enum LogoEnricher {
@@ -16,17 +17,16 @@ public enum LogoEnricher {
         appBundlePath: String?,
         commandLine: String
     ) -> LogoDescriptor {
-        let fm = FileManager.default
         if let customLogoPath, !customLogoPath.isEmpty,
-           let mtime = modificationEpoch(atPath: customLogoPath, fileManager: fm) {
+           let mtime = modificationEpoch(atPath: customLogoPath) {
             return .customFile(path: customLogoPath, mtimeEpochSec: mtime)
         }
 
-        if let projectRoot {
-            let rootURL = URL(fileURLWithPath: projectRoot, isDirectory: true)
+        if let projectRoot, !projectRoot.isEmpty {
+            let base = projectRoot.hasSuffix("/") ? String(projectRoot.dropLast()) : projectRoot
             for rel in candidatePaths {
-                let candidate = rootURL.appendingPathComponent(rel).path
-                if let mtime = modificationEpoch(atPath: candidate, fileManager: fm) {
+                let candidate = "\(base)/\(rel)"
+                if let mtime = modificationEpoch(atPath: candidate) {
                     return .projectAsset(path: candidate, mtimeEpochSec: mtime)
                 }
             }
@@ -60,12 +60,9 @@ public enum LogoEnricher {
         return .generic
     }
 
-    private static func modificationEpoch(atPath path: String, fileManager: FileManager) -> TimeInterval? {
-        guard fileManager.fileExists(atPath: path),
-              let attrs = try? fileManager.attributesOfItem(atPath: path),
-              let date = attrs[.modificationDate] as? Date else {
-            return nil
-        }
-        return date.timeIntervalSince1970
+    private static func modificationEpoch(atPath path: String) -> TimeInterval? {
+        var st = stat()
+        guard stat(path, &st) == 0 else { return nil }
+        return TimeInterval(st.st_mtimespec.tv_sec) + TimeInterval(st.st_mtimespec.tv_nsec) / 1_000_000_000.0
     }
 }
