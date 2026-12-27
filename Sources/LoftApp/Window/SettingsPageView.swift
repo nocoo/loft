@@ -3,6 +3,12 @@ import LoftCore
 import SwiftUI
 
 struct SettingsPageView: View {
+    private enum FieldFocus: Hashable {
+        case projectRoot
+        case discoveryDir
+        case adminURL
+    }
+
     @Bindable var viewModel: LoftViewModel
 
     @State private var symlinkState = LoginItemService.installedCLISymlinkState()
@@ -13,6 +19,7 @@ struct SettingsPageView: View {
     @State private var discoveryDirDraft = ""
     @State private var adminURLDraft = ""
     @State private var caddyURLError: String?
+    @FocusState private var focusedField: FieldFocus?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -57,7 +64,7 @@ struct SettingsPageView: View {
                         get: { viewModel.config.ui.menuBarFormat },
                         set: { val in mutateConfig { $0.ui.menuBarFormat = val } }
                     ),
-                    width: 210
+                    width: 240
                 )
             }
             Divider()
@@ -80,7 +87,7 @@ struct SettingsPageView: View {
                         get: { viewModel.config.ui.defaultSort },
                         set: { val in mutateConfig { $0.ui.defaultSort = val } }
                     ),
-                    width: 210
+                    width: 240
                 )
             }
             Divider()
@@ -126,7 +133,7 @@ struct SettingsPageView: View {
                         get: { viewModel.config.termination.onQuitManagedPolicy },
                         set: { val in mutateConfig { $0.termination.onQuitManagedPolicy = val } }
                     ),
-                    width: 230
+                    width: 240
                 )
             }
             Divider()
@@ -196,7 +203,8 @@ struct SettingsPageView: View {
                 }
                 HStack(spacing: 8) {
                     TextField("~/workspace", text: $newProjectRoot)
-                        .loftField(height: 34)
+                        .focused($focusedField, equals: .projectRoot)
+                        .loftField(height: LoftPalette.compactControlHeight, focused: focusedField == .projectRoot)
                     Button("Add Path") {
                         let trimmed = newProjectRoot.trimmingCharacters(in: .whitespaces)
                         guard !trimmed.isEmpty else { return }
@@ -325,7 +333,8 @@ private extension SettingsPageView {
                 symbol: "link"
             ) {
                 TextField("http://127.0.0.1:2019", text: $adminURLDraft)
-                    .loftField(height: 34)
+                    .focused($focusedField, equals: .adminURL)
+                    .loftField(height: LoftPalette.compactControlHeight, focused: focusedField == .adminURL)
                     .frame(width: 220)
                     .onSubmit { applyAdminURL() }
                 Button("Apply") { applyAdminURL() }
@@ -440,7 +449,8 @@ private extension SettingsPageView {
                 symbol: "folder.badge.gearshape"
             ) {
                 TextField("~/workspace/personal", text: $discoveryDirDraft)
-                    .loftField(height: 30)
+                    .focused($focusedField, equals: .discoveryDir)
+                    .loftField(height: LoftPalette.compactControlHeight, focused: focusedField == .discoveryDir)
                     .frame(width: 210)
                     .onSubmit { saveDiscoveryDir() }
                 Button("Save") { saveDiscoveryDir() }

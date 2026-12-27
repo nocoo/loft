@@ -174,7 +174,9 @@ private extension ServicesPageView {
                         sortAscending = next.defaultAscending
                     }
                 ),
-                width: 112
+                width: 118,
+                compact: true,
+                height: 30
             )
             Spacer(minLength: 4)
             Button {

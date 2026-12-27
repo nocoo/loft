@@ -17,6 +17,7 @@ struct EditServiceSheetView: View {
     @State private var iconState: ServiceIconPickerState
     @State private var localError: String?
     @State private var isSaving = false
+    @FocusState private var cwdFocused: Bool
 
     init(service: ServiceDefinition, viewModel: LoftViewModel) {
         self.service = service
@@ -54,7 +55,7 @@ struct EditServiceSheetView: View {
         .padding(22)
         .frame(width: 540)
         .background(LoftPalette.canvas)
-        .tint(LoftPalette.action)
+        .tint(LoftPalette.accent)
         .onAppear {
             localError = nil
             refreshDirectoryMetadata(workingDirectory)
@@ -121,7 +122,8 @@ struct EditServiceSheetView: View {
             Text("Working Directory").font(LoftPalette.micro).foregroundStyle(LoftPalette.detail)
             HStack(spacing: 8) {
                 TextField("/Users/.../project", text: $workingDirectory)
-                    .loftField(height: 33)
+                    .focused($cwdFocused)
+                    .loftField(height: LoftPalette.compactControlHeight, focused: cwdFocused)
                     .onSubmit { refreshDirectoryMetadata(workingDirectory) }
                 Button("Choose…") {
                     if let path = ServiceFormPanels.chooseFolder(prompt: "Select Folder") {

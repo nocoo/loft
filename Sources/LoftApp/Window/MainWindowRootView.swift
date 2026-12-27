@@ -59,7 +59,7 @@ struct MainWindowRootView: View {
             WorkspaceSidebar(viewModel: viewModel, router: router)
             contentContainer
         }
-        .tint(LoftPalette.action)
+        .tint(LoftPalette.accent)
         .ignoresSafeArea(.container, edges: .top)
         .background(shortcutsLayer)
     }
@@ -220,17 +220,17 @@ private struct WorkspaceSidebar: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 10) {
-                BrandLogoView(size: 34)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Loft").font(.system(size: 18, weight: .bold))
+            HStack(spacing: 11) {
+                BrandLogoView(size: 40)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Loft").font(.system(size: 19, weight: .bold))
                     Text("v\(LoftCoreInfo.version)")
                         .font(LoftPalette.caption.monospacedDigit())
                         .foregroundStyle(LoftPalette.detail)
                 }
             }
             .padding(.leading, 6)
-            .padding(.bottom, 12)
+            .padding(.bottom, 14)
 
             ForEach(Array(WorkspaceTab.allCases.enumerated()), id: \.element) { offset, tab in
                 navigationButton(tab)
@@ -240,9 +240,9 @@ private struct WorkspaceSidebar: View {
             Spacer(minLength: 16)
             telemetryFooterButton
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 38)
-        .padding(.bottom, 18)
+        .padding(.horizontal, 14)
+        .padding(.top, 44)
+        .padding(.bottom, 16)
         .frame(width: 248)
         .frame(maxHeight: .infinity)
         .background {

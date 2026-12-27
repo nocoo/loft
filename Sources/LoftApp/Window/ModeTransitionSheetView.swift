@@ -83,7 +83,7 @@ struct ModeTransitionSheetView: View {
         .padding(22)
         .frame(width: 520)
         .background(LoftPalette.canvas)
-        .tint(LoftPalette.action)
+        .tint(LoftPalette.accent)
         .task(id: noStart) {
             guard kind == .promote else { return }
             let requestedNoStart = noStart

@@ -13,36 +13,38 @@ enum LoftPalette {
     static let detail = color(0x485668, 0xB3C0D1)
     static let muted = color(0x697789, 0x8291A6)
     static let accent = color(0x0A7873, 0x4EE2C8)
+    static let accentNSColor = dynamicNSColor(0x0A7873, 0x4EE2C8)
     static let sapphire = color(0x225AD6, 0x70ABFF)
     static let action = color(0x0C6E6A, 0x13807A)
+    static let actionNSColor = dynamicNSColor(0x0C6E6A, 0x13807A)
     static let success = color(0x077850, 0x4ADEA6)
     static let caution = color(0x965006, 0xFFB85C)
     static let danger = color(0xBD2642, 0xFF7E93)
 
-    static let title = Font.system(size: 25, weight: .bold)
-    static let heading = Font.system(size: 15, weight: .semibold)
-    static let label = Font.system(size: 13, weight: .medium)
-    static let caption = Font.system(size: 12)
+    static let title = Font.system(size: 26, weight: .bold)
+    static let heading = Font.system(size: 15.5, weight: .semibold)
+    static let label = Font.system(size: 13.5, weight: .medium)
+    static let caption = Font.system(size: 12.5)
     static let micro = Font.system(size: 11, weight: .medium)
     static let mono = Font.system(size: 11.5, design: .monospaced)
 
-    static let panelRadius: CGFloat = 26
-    static let cardRadius: CGFloat = 18
+    static let panelRadius: CGFloat = 28
+    static let cardRadius: CGFloat = 20
     static let rowRadius: CGFloat = 10
-    static let controlHeight: CGFloat = 36
-    static let compactControlHeight: CGFloat = 30
+    static let controlHeight: CGFloat = 38
+    static let compactControlHeight: CGFloat = 34
     static let portColWidth: CGFloat = 96
     static let memColWidth: CGFloat = 64
     static let cpuColWidth: CGFloat = 50
     static let uptimeColWidth: CGFloat = 62
 
-    private static func color(
+    private static func dynamicNSColor(
         _ light: UInt32,
         _ dark: UInt32,
         lightAlpha: CGFloat = 1,
         darkAlpha: CGFloat = 1
-    ) -> Color {
-        Color(nsColor: NSColor(name: nil) { appearance in
+    ) -> NSColor {
+        NSColor(name: nil) { appearance in
             let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
             let hex = isDark ? dark : light
             let alpha = isDark ? darkAlpha : lightAlpha
@@ -52,7 +54,16 @@ enum LoftPalette {
                 blue: CGFloat(hex & 0xFF) / 255,
                 alpha: alpha
             )
-        })
+        }
+    }
+
+    private static func color(
+        _ light: UInt32,
+        _ dark: UInt32,
+        lightAlpha: CGFloat = 1,
+        darkAlpha: CGFloat = 1
+    ) -> Color {
+        Color(nsColor: dynamicNSColor(light, dark, lightAlpha: lightAlpha, darkAlpha: darkAlpha))
     }
 }
 
@@ -178,11 +189,11 @@ struct ToolbarAction: View {
         } label: {
             Label(title, systemImage: currentSymbol)
                 .labelStyle(.iconOnly)
-                .font(.system(size: 14, weight: .medium))
+                .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(currentColor)
                 .rotationEffect(.degrees(spinDegrees))
                 .contentTransition(.symbolEffect(.replace))
-                .frame(width: 34, height: 34)
+                .frame(width: 36, height: 36)
                 .background {
                     Group {
                         Circle().fill(reduceTransparency ? LoftPalette.surface : fill)

@@ -77,7 +77,7 @@ struct SaveServiceSheetView: View {
         .padding(22)
         .frame(width: 520)
         .background(LoftPalette.canvas)
-        .tint(LoftPalette.action)
+        .tint(LoftPalette.accent)
         .onAppear {
             localError = nil
             detectGitRepoAndMaybeFetch()
@@ -109,7 +109,7 @@ struct SaveServiceSheetView: View {
                 treeSelector
             }
             HStack(spacing: 10) {
-                ServiceLabeledField(label: "Service ID (slug)", placeholder: "e.g. raven", text: $serviceID, height: 32)
+                ServiceLabeledField(label: "Service ID (slug)", placeholder: "e.g. raven", text: $serviceID)
                 ServiceLabeledField(
                     label: "Display Name",
                     placeholder: group.title,
@@ -119,18 +119,16 @@ struct SaveServiceSheetView: View {
                             displayName = val
                             displayNameManuallyEdited = !val.trimmingCharacters(in: .whitespaces).isEmpty
                         }
-                    ),
-                    height: 32
+                    )
                 )
             }
             ServiceLabeledField(
                 label: "Working Directory",
                 placeholder: "/Users/...",
-                text: $workingDirectory,
-                height: 32
+                text: $workingDirectory
             )
-            ServiceLabeledField(label: "Command", placeholder: "bun run start", text: $commandLine, height: 32)
-            ServiceLabeledField(label: "Expected Ports", placeholder: "3000, 3001", text: $portsText, height: 32)
+            ServiceLabeledField(label: "Command", placeholder: "bun run start", text: $commandLine)
+            ServiceLabeledField(label: "Expected Ports", placeholder: "3000, 3001", text: $portsText)
             Divider()
             ServiceIconPickerSection(
                 title: "App Icon · hexly.ai (sends owner/repo)",

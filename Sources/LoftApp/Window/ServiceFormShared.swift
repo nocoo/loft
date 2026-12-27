@@ -135,15 +135,17 @@ struct ServiceLabeledField: View {
     let label: String
     let placeholder: String
     @Binding var text: String
-    var height: CGFloat = 33
+    var height: CGFloat = LoftPalette.compactControlHeight
+    @FocusState private var isFocused: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 5) {
             Text(label)
                 .font(LoftPalette.micro)
                 .foregroundStyle(LoftPalette.detail)
             TextField(placeholder, text: $text)
-                .loftField(height: height)
+                .focused($isFocused)
+                .loftField(height: height, focused: isFocused)
         }
     }
 }
@@ -191,6 +193,7 @@ struct ServiceIconPickerSection: View {
     var isDisabled: Bool = false
     let onFetch: () -> Void
     let onChooseLocal: () -> Void
+    @FocusState private var repoFocused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -215,7 +218,8 @@ struct ServiceIconPickerSection: View {
                         state.invalidate()
                     }
                 ))
-                .loftField(height: 32)
+                .focused($repoFocused)
+                .loftField(height: LoftPalette.compactControlHeight, focused: repoFocused)
                 .disabled(isDisabled)
                 Button(state.isFetching ? "Fetching…" : "Fetch Icon", action: onFetch)
                     .buttonStyle(LoftButtonStyle(role: .secondary, compact: true))

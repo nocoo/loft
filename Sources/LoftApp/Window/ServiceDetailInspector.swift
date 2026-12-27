@@ -229,9 +229,14 @@ struct ServiceDetailInspector: View {
             Button("Remove Service…", role: .destructive) { showRemoveConfirm = true }
         } label: {
             Image(systemName: "ellipsis")
-                .font(.system(size: 12, weight: .semibold))
-                .frame(width: 30, height: 30)
-                .background(LoftPalette.inset.opacity(0.8), in: Circle())
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(LoftPalette.detail)
+                .frame(width: LoftPalette.compactControlHeight, height: LoftPalette.compactControlHeight)
+                .background(LoftPalette.surface.opacity(0.86), in: Circle())
+                .overlay {
+                    Circle().strokeBorder(LoftPalette.edge, lineWidth: 0.8)
+                }
+                .shadow(color: .black.opacity(0.04), radius: 3, y: 1)
                 .contentShape(Circle())
         }
         .menuStyle(.borderlessButton)

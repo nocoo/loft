@@ -44,7 +44,7 @@ struct PreferenceGroup<Content: View>: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 9) {
             Text(title)
                 .font(LoftPalette.heading)
                 .padding(.leading, 4)
@@ -77,7 +77,7 @@ struct PreferenceRow<Control: View>: View {
         HStack(spacing: 12) {
             if let symbol {
                 Image(systemName: symbol)
-                    .font(.system(size: 15, weight: .medium))
+                    .font(.system(size: 16, weight: .medium))
                     .foregroundStyle(LoftPalette.accent)
                     .frame(width: 22)
                     .accessibilityHidden(true)
@@ -91,13 +91,14 @@ struct PreferenceRow<Control: View>: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            Spacer(minLength: 8)
-            HStack(spacing: 8) {
+            Spacer(minLength: 12)
+            HStack(spacing: 10) {
                 control
             }
+            .frame(alignment: .trailing)
         }
-        .frame(minHeight: 44)
-        .padding(.vertical, 11)
+        .frame(minHeight: 46)
+        .padding(.vertical, 13)
         .accessibilityElement(children: .contain)
     }
 }
@@ -317,7 +318,7 @@ private struct LoftSurfaceModifier: ViewModifier {
     func body(content: Content) -> some View {
         content.background {
             RoundedRectangle(cornerRadius: radius, style: .continuous)
-                .fill(LoftPalette.surface.opacity(reduceTransparency ? 1 : 0.74))
+                .fill(LoftPalette.surface.opacity(reduceTransparency ? 1 : 0.72))
                 .overlay {
                     RoundedRectangle(cornerRadius: radius, style: .continuous)
                         .strokeBorder(LoftPalette.edge, lineWidth: 0.8)

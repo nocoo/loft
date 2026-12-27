@@ -246,12 +246,12 @@ struct PortsPageView: View {
                     width: 132,
                     compact: true
                 )
-                SortDirectionButton(ascending: viewModel.sortAscending, height: 30) {
+                SortDirectionButton(ascending: viewModel.sortAscending) {
                     viewModel.toggleSort(by: viewModel.sortOrder)
                 }
                 systemToggleButton(hiddenCount: display.hiddenSystemCount)
             }
-            LoftSegmentedPicker(options: segments, selection: $viewModel.selectedPopoverFilter, minHeight: 28)
+            LoftSegmentedPicker(options: segments, selection: $viewModel.selectedPopoverFilter, minHeight: 30)
         }
     }
 
@@ -262,20 +262,21 @@ struct PortsPageView: View {
             viewModel.setShowSystemProcesses(!viewModel.showSystemProcesses)
         } label: {
             Label(title, systemImage: active ? "eye.slash" : "eye")
-                .font(.system(size: 12, weight: .medium).monospacedDigit())
+                .font(.system(size: 12.5, weight: .medium).monospacedDigit())
                 .foregroundStyle(active ? LoftPalette.accent : LoftPalette.detail)
                 .fixedSize(horizontal: true, vertical: false)
-                .padding(.horizontal, 12)
-                .frame(height: 30)
+                .padding(.horizontal, 13)
+                .frame(height: LoftPalette.compactControlHeight)
                 .background(
-                    active ? LoftPalette.accent.opacity(0.14) : LoftPalette.inset.opacity(0.8),
-                    in: .rect(cornerRadius: 10, style: .continuous)
+                    active ? LoftPalette.accent.opacity(0.14) : LoftPalette.surface.opacity(0.9),
+                    in: .rect(cornerRadius: 12, style: .continuous)
                 )
                 .overlay {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(active ? LoftPalette.accent.opacity(0.38) : LoftPalette.edge, lineWidth: 0.7)
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(active ? LoftPalette.accent.opacity(0.38) : LoftPalette.edge, lineWidth: 0.8)
                 }
-                .contentShape(.rect(cornerRadius: 10, style: .continuous))
+                .shadow(color: .black.opacity(0.04), radius: 3, y: 1)
+                .contentShape(.rect(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(PressFeedback())
     }

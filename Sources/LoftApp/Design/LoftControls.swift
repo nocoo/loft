@@ -10,7 +10,7 @@ enum LoftButtonRole {
 struct LoftButtonStyle: ButtonStyle {
     var role: LoftButtonRole = .secondary
     var compact = false
-    var horizontalPadding: CGFloat = 14
+    var horizontalPadding: CGFloat = 16
     @Environment(\.isEnabled) private var enabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovered = false
@@ -18,9 +18,9 @@ struct LoftButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         let pressed = enabled && configuration.isPressed
         let height: CGFloat = compact ? LoftPalette.compactControlHeight : LoftPalette.controlHeight
-        let radius: CGFloat = compact ? 10 : 11
+        let radius: CGFloat = compact ? 11 : 12
         configuration.label
-            .font(.system(size: compact ? 12 : 13, weight: .semibold))
+            .font(.system(size: compact ? 12.5 : 13.5, weight: .semibold))
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
             .foregroundStyle(foregroundColor)
@@ -36,7 +36,7 @@ struct LoftButtonStyle: ButtonStyle {
                         .strokeBorder(borderColor, lineWidth: 0.7)
                 }
             }
-            .brightness(pressed ? -0.08 : (enabled && hovered ? 0.035 : 0))
+            .brightness(pressed ? -0.08 : (enabled && hovered ? 0.04 : 0))
             .scaleEffect(pressed && !reduceMotion ? 0.975 : 1)
             .contentShape(.rect(cornerRadius: radius, style: .continuous))
             .animation(reduceMotion ? nil : .smooth(duration: 0.14), value: pressed)
@@ -45,7 +45,7 @@ struct LoftButtonStyle: ButtonStyle {
     }
 
     private var foregroundColor: Color {
-        guard enabled else { return LoftPalette.detail.opacity(0.55) }
+        guard enabled else { return LoftPalette.detail.opacity(0.62) }
         return switch role {
         case .primary: .white
         case .secondary: .primary
@@ -64,10 +64,10 @@ struct LoftButtonStyle: ButtonStyle {
     }
 
     private var backgroundFill: AnyShapeStyle {
-        guard enabled else { return AnyShapeStyle(LoftPalette.inset.opacity(0.68)) }
+        guard enabled else { return AnyShapeStyle(LoftPalette.inset.opacity(0.72)) }
         return switch role {
         case .primary: AnyShapeStyle(LoftPalette.action.gradient)
-        case .secondary: AnyShapeStyle(LoftPalette.inset.opacity(0.84))
+        case .secondary: AnyShapeStyle(LoftPalette.inset.opacity(0.86))
         case .caution: AnyShapeStyle(LoftPalette.caution.opacity(0.15))
         case .destructive: AnyShapeStyle(LoftPalette.danger.opacity(0.14))
         }
@@ -88,14 +88,14 @@ struct LoftToggleStyle: ToggleStyle {
             let pill = ZStack(alignment: configuration.isOn ? .trailing : .leading) {
                 Capsule(style: .continuous)
                     .fill(trackColor.opacity(enabled ? (hovered ? 0.92 : 1) : 0.45))
-                    .frame(width: 46, height: 26)
+                    .frame(width: 48, height: 28)
                 Circle()
                     .fill(.white)
-                    .frame(width: 20, height: 20)
-                    .shadow(color: .black.opacity(0.18), radius: 2.2, y: 1)
+                    .frame(width: 22, height: 22)
+                    .shadow(color: .black.opacity(0.18), radius: 2.5, y: 1)
                     .padding(3)
             }
-            .animation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0.16), value: configuration.isOn)
+            .animation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0.18), value: configuration.isOn)
 
             if showsLabel {
                 HStack(spacing: 10) {
@@ -129,7 +129,7 @@ struct LoftSegmentOption<Value: Hashable>: Identifiable {
 struct LoftSegmentedPicker<Value: Hashable>: View {
     let options: [LoftSegmentOption<Value>]
     @Binding var selection: Value
-    var minHeight: CGFloat = 30
+    var minHeight: CGFloat = 34
     @Namespace private var indicator
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -140,7 +140,7 @@ struct LoftSegmentedPicker<Value: Hashable>: View {
                 segment(option)
             }
         }
-        .padding(3.5)
+        .padding(4)
         .background(
             LoftPalette.inset.opacity(reduceTransparency ? 1 : 0.78),
             in: Capsule(style: .continuous)
@@ -153,6 +153,8 @@ struct LoftSegmentedPicker<Value: Hashable>: View {
 
     private func segment(_ option: LoftSegmentOption<Value>) -> some View {
         let selected = selection == option.value
+        let fontSize: CGFloat = minHeight < 30 ? 12 : 13
+        let hPad: CGFloat = minHeight < 30 ? 8 : 12
         return Button {
             guard !selected else { return }
             selection = option.value
@@ -165,11 +167,11 @@ struct LoftSegmentedPicker<Value: Hashable>: View {
                         .foregroundStyle(selected ? LoftPalette.accent.opacity(0.86) : LoftPalette.muted)
                 }
             }
-            .font(.system(size: 12, weight: selected ? .semibold : .medium))
+            .font(.system(size: fontSize, weight: selected ? .semibold : .medium))
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
             .foregroundStyle(selected ? LoftPalette.accent : LoftPalette.detail)
-            .padding(.horizontal, 8)
+            .padding(.horizontal, hPad)
             .frame(maxWidth: .infinity, minHeight: minHeight)
             .background {
                 if selected {
@@ -186,67 +188,6 @@ struct LoftSegmentedPicker<Value: Hashable>: View {
     }
 }
 
-struct LoftSelectMenu<Value: Hashable>: View {
-    let title: String
-    let options: [(value: Value, title: String)]
-    @Binding var selection: Value
-    var width: CGFloat?
-    var compact = false
-    @State private var hovered = false
-
-    private var currentTitle: String {
-        options.first { $0.value == selection }?.title ?? String(describing: selection)
-    }
-
-    var body: some View {
-        let height = compact ? LoftPalette.compactControlHeight : LoftPalette.controlHeight
-        Menu {
-            ForEach(options, id: \.value) { option in
-                Button {
-                    selection = option.value
-                } label: {
-                    if option.value == selection {
-                        Label(option.title, systemImage: "checkmark")
-                    } else {
-                        Text(option.title)
-                    }
-                }
-            }
-        } label: {
-            HStack(spacing: 7) {
-                Text(currentTitle)
-                    .font(.system(size: compact ? 12 : 13, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .multilineTextAlignment(.leading)
-                Spacer(minLength: 4)
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(LoftPalette.detail)
-            }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 5)
-            .frame(maxWidth: width ?? .infinity, minHeight: height)
-            .background(
-                LoftPalette.inset.opacity(hovered ? 0.95 : 0.78),
-                in: .rect(cornerRadius: 10, style: .continuous)
-            )
-            .overlay {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(LoftPalette.edge, lineWidth: 0.7)
-            }
-            .contentShape(.rect(cornerRadius: 10, style: .continuous))
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .frame(width: width)
-        .help(currentTitle)
-        .accessibilityLabel(title)
-        .accessibilityValue(currentTitle)
-        .onHover { hovered = $0 }
-    }
-}
-
 struct LoftStepper: View {
     let value: Int
     let range: ClosedRange<Int>
@@ -259,14 +200,14 @@ struct LoftStepper: View {
         HStack(spacing: 6) {
             stepButton("Decrease \(step)", symbol: "minus", delta: -step)
             Text("\(value)\(suffix)")
-                .font(.system(size: 13.5, weight: .semibold, design: .rounded).monospacedDigit())
-                .frame(minWidth: 58)
+                .font(.system(size: 15.5, weight: .semibold, design: .rounded).monospacedDigit())
+                .frame(minWidth: 56)
                 .contentTransition(.numericText())
                 .animation(reduceMotion ? nil : .smooth(duration: 0.18), value: value)
             stepButton("Increase \(step)", symbol: "plus", delta: step)
         }
-        .padding(3.5)
-        .background(LoftPalette.inset.opacity(0.76), in: Capsule(style: .continuous))
+        .padding(4)
+        .background(LoftPalette.inset.opacity(0.75), in: Capsule(style: .continuous))
         .overlay {
             Capsule(style: .continuous).strokeBorder(LoftPalette.edge, lineWidth: 0.6)
         }
@@ -279,9 +220,9 @@ struct LoftStepper: View {
             onChange(next)
         } label: {
             Image(systemName: symbol)
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(enabled ? Color.primary : LoftPalette.detail.opacity(0.42))
-                .frame(width: 28, height: 28)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(enabled ? Color.primary : LoftPalette.detail.opacity(0.45))
+                .frame(width: 32, height: 32)
                 .background(LoftPalette.surface.opacity(enabled ? 0.92 : 0.4), in: Circle())
                 .contentShape(Circle())
         }
@@ -294,17 +235,18 @@ struct LoftStepper: View {
 struct LoftSearchField: View {
     let placeholder: String
     @Binding var text: String
-    var height: CGFloat = 32
+    var height: CGFloat = LoftPalette.compactControlHeight
     var isFocused: FocusState<Bool>.Binding
 
     var body: some View {
-        HStack(spacing: 7) {
+        let radius: CGFloat = height <= 30 ? 10 : 12
+        HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(LoftPalette.muted)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(isFocused.wrappedValue ? LoftPalette.accent : LoftPalette.muted)
             TextField(placeholder, text: $text)
                 .textFieldStyle(.plain)
-                .font(.system(size: 12.5))
+                .font(.system(size: height <= 30 ? 12.5 : 13.5))
                 .focused(isFocused)
                 .onExitCommand {
                     if !text.isEmpty { text = "" }
@@ -315,7 +257,7 @@ struct LoftSearchField: View {
                     text = ""
                 } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 12))
+                        .font(.system(size: 12.5))
                         .foregroundStyle(LoftPalette.muted)
                         .frame(width: 22, height: 22)
                         .contentShape(Circle())
@@ -325,19 +267,20 @@ struct LoftSearchField: View {
                 .accessibilityLabel("Clear Filter")
             }
         }
-        .padding(.horizontal, 11)
+        .padding(.horizontal, height <= 30 ? 11 : 14)
         .frame(height: height)
         .background(
-            LoftPalette.surface.opacity(0.84),
-            in: .rect(cornerRadius: 10, style: .continuous)
+            LoftPalette.surface.opacity(0.9),
+            in: .rect(cornerRadius: radius, style: .continuous)
         )
         .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
                 .strokeBorder(
                     isFocused.wrappedValue ? LoftPalette.accent.opacity(0.72) : LoftPalette.edge,
-                    lineWidth: isFocused.wrappedValue ? 1.4 : 0.8
+                    lineWidth: isFocused.wrappedValue ? 1.5 : 0.8
                 )
         }
+        .shadow(color: .black.opacity(0.04), radius: 3, y: 1)
     }
 }
 
@@ -347,22 +290,24 @@ struct LoftFieldModifier: ViewModifier {
     @Environment(\.isEnabled) private var enabled
 
     func body(content: Content) -> some View {
+        let radius: CGFloat = height <= 30 ? 10 : 12
         content
             .textFieldStyle(.plain)
-            .font(.system(size: 13))
-            .padding(.horizontal, 12)
+            .font(.system(size: height <= 30 ? 12.5 : 13.5))
+            .padding(.horizontal, height <= 30 ? 11 : 14)
             .frame(height: height)
             .background(
                 LoftPalette.surface.opacity(enabled ? 0.9 : 0.55),
-                in: .rect(cornerRadius: 10, style: .continuous)
+                in: .rect(cornerRadius: radius, style: .continuous)
             )
             .overlay {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
                     .strokeBorder(
                         isFocused ? LoftPalette.accent.opacity(0.72) : LoftPalette.edge,
-                        lineWidth: isFocused ? 1.4 : 0.8
+                        lineWidth: isFocused ? 1.5 : 0.8
                     )
             }
+            .shadow(color: .black.opacity(0.04), radius: 3, y: 1)
     }
 }
 
@@ -405,24 +350,31 @@ struct SortableColumnHeader: View {
 
 struct SortDirectionButton: View {
     let ascending: Bool
-    var height: CGFloat = 30
+    var height: CGFloat = LoftPalette.compactControlHeight
     let action: () -> Void
+    @State private var hovered = false
 
     var body: some View {
+        let radius: CGFloat = height <= 30 ? 10 : 12
         Button(action: action) {
             Image(systemName: ascending ? "arrow.up" : "arrow.down")
-                .font(.system(size: 10.5, weight: .semibold))
+                .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(LoftPalette.detail)
                 .frame(width: height, height: height)
-                .background(LoftPalette.inset.opacity(0.8), in: .rect(cornerRadius: 10, style: .continuous))
+                .background(
+                    LoftPalette.surface.opacity(hovered ? 1.0 : 0.9),
+                    in: .rect(cornerRadius: radius, style: .continuous)
+                )
                 .overlay {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(LoftPalette.edge, lineWidth: 0.7)
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .strokeBorder(LoftPalette.edge, lineWidth: 0.8)
                 }
-                .contentShape(.rect(cornerRadius: 10, style: .continuous))
+                .shadow(color: .black.opacity(0.04), radius: 3, y: 1)
+                .contentShape(.rect(cornerRadius: radius, style: .continuous))
         }
         .buttonStyle(PressFeedback())
         .help(ascending ? "Ascending order (click to reverse)" : "Descending order (click to reverse)")
         .accessibilityLabel(ascending ? "Sort Ascending" : "Sort Descending")
+        .onHover { hovered = $0 }
     }
 }

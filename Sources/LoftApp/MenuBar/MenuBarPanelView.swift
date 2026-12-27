@@ -53,7 +53,7 @@ struct MenuBarPanelView: View {
                 .strokeBorder(LoftPalette.edge.opacity(0.85), lineWidth: 0.8)
         }
         .clipShape(.rect(cornerRadius: LoftPalette.panelRadius, style: .continuous))
-        .tint(LoftPalette.action)
+        .tint(LoftPalette.accent)
         .scaleEffect(presented || reduceMotion ? 1 : 0.97, anchor: .topTrailing)
         .opacity(presented || reduceMotion ? 1 : 0)
         .background(shortcutsLayer)
@@ -176,8 +176,9 @@ struct MenuBarPanelView: View {
                         (.uptimeDesc, "Uptime")
                     ],
                     selection: sortBinding,
-                    width: 108,
-                    compact: true
+                    width: 112,
+                    compact: true,
+                    height: 30
                 )
                 SortDirectionButton(ascending: viewModel.sortAscending, height: 30) {
                     viewModel.toggleSort(by: viewModel.sortOrder)
@@ -211,13 +212,14 @@ struct MenuBarPanelView: View {
                 .padding(.horizontal, 10)
                 .frame(height: 30)
                 .background(
-                    (active ? LoftPalette.accent.opacity(0.14) : LoftPalette.inset.opacity(0.78)),
+                    active ? LoftPalette.accent.opacity(0.14) : LoftPalette.surface.opacity(0.9),
                     in: .rect(cornerRadius: 10, style: .continuous)
                 )
                 .overlay {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(active ? LoftPalette.accent.opacity(0.38) : LoftPalette.edge, lineWidth: 0.7)
+                        .strokeBorder(active ? LoftPalette.accent.opacity(0.38) : LoftPalette.edge, lineWidth: 0.8)
                 }
+                .shadow(color: .black.opacity(0.04), radius: 3, y: 1)
                 .contentShape(.rect(cornerRadius: 10, style: .continuous))
         }
         .buttonStyle(PressFeedback())

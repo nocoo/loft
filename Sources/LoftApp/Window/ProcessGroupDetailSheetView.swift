@@ -83,7 +83,7 @@ struct ProcessGroupDetailSheetView: View {
         .padding(20)
         .frame(width: 640, height: 560)
         .background(LoftPalette.canvas)
-        .tint(LoftPalette.action)
+        .tint(LoftPalette.accent)
     }
 
     private var headerSection: some View {

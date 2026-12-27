@@ -22,6 +22,7 @@ struct AddServiceSheetView: View {
     @State private var localError: String?
     @State private var isSaving = false
     @State private var multiTreeGroupToSave: ServiceGroup?
+    @FocusState private var cwdFocused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -47,7 +48,7 @@ struct AddServiceSheetView: View {
         .padding(22)
         .frame(width: 550)
         .background(LoftPalette.canvas)
-        .tint(LoftPalette.action)
+        .tint(LoftPalette.accent)
         .onAppear { localError = nil }
         .sheet(item: $multiTreeGroupToSave) { group in
             SaveServiceSheetView(
@@ -214,7 +215,8 @@ private extension AddServiceSheetView {
             Text("Project Folder").font(LoftPalette.micro).foregroundStyle(LoftPalette.detail)
             HStack(spacing: 8) {
                 TextField("/Users/.../project", text: $workingDirectory)
-                    .loftField(height: 33)
+                    .focused($cwdFocused)
+                    .loftField(height: LoftPalette.compactControlHeight, focused: cwdFocused)
                     .onSubmit {
                         if !workingDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             applyProjectInspection(workingDirectory)
@@ -242,7 +244,7 @@ private extension AddServiceSheetView {
                     LoftSegmentOption(value: ServiceMode.launchd, title: "LaunchAgent")
                 ],
                 selection: $mode,
-                minHeight: 33
+                minHeight: LoftPalette.compactControlHeight
             )
         }
         .frame(width: 245)

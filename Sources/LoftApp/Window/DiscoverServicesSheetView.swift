@@ -9,6 +9,7 @@ struct DiscoverServicesSheetView: View {
 
     @State private var scanDirectoryText: String
     @State private var filterText = ""
+    @FocusState private var scanDirFocused: Bool
     @FocusState private var filterFocused: Bool
     @State private var selectedPaths: Set<String> = []
     @State private var commandOverrides: [String: [String]] = [:]
@@ -53,7 +54,7 @@ struct DiscoverServicesSheetView: View {
         .padding(20)
         .frame(width: 680, height: 580)
         .background(LoftPalette.canvas)
-        .tint(LoftPalette.action)
+        .tint(LoftPalette.accent)
         .task {
             if viewModel.lastDiscoveryReport == nil {
                 await triggerScan()
@@ -86,7 +87,8 @@ struct DiscoverServicesSheetView: View {
     private var directoryBar: some View {
         HStack(spacing: 8) {
             TextField("~/workspace/personal", text: $scanDirectoryText)
-                .loftField(height: LoftPalette.compactControlHeight)
+                .focused($scanDirFocused)
+                .loftField(height: LoftPalette.compactControlHeight, focused: scanDirFocused)
                 .onSubmit { Task { await triggerScan() } }
             Button("Choose…") { chooseScanDirectory() }
                 .buttonStyle(LoftButtonStyle(role: .secondary, compact: true))
@@ -290,40 +292,42 @@ private extension DiscoverServicesSheetView {
     @ViewBuilder
     func commandSelector(for item: DiscoveredServiceCandidate, activeCommand: [String]) -> some View {
         if item.scriptOptions.count > 1 {
-            Menu {
-                ForEach(item.scriptOptions) { option in
-                    Button {
-                        commandOverrides[item.rootPath] = option.command
-                        if let port = option.detectedPort {
+            let options: [(value: String, title: String)] = item.scriptOptions.map { option in
+                let cmdText = option.command.joined(separator: " ")
+                let portSuffix = option.detectedPort.map { " (:\($0))" } ?? ""
+                return (cmdText, "\(option.name)\(portSuffix) — \(cmdText)")
+            }
+            let currentKey = activeCommand.joined(separator: " ")
+            LoftSelectMenu(
+                title: "Command",
+                options: options,
+                selection: Binding(
+                    get: { currentKey },
+                    set: { chosen in
+                        guard let matched = item.scriptOptions.first(
+                            where: { $0.command.joined(separator: " ") == chosen }
+                        ) else { return }
+                        commandOverrides[item.rootPath] = matched.command
+                        if let port = matched.detectedPort {
                             portOverrides[item.rootPath] = [port]
                         }
-                    } label: {
-                        let portSuffix = option.detectedPort.map { " (:\($0))" } ?? ""
-                        Text("\(option.name)\(portSuffix) — \(option.command.joined(separator: " "))")
                     }
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Text(activeCommand.joined(separator: " "))
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
-                        .lineLimit(1)
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 8.5, weight: .semibold))
-                        .foregroundStyle(LoftPalette.muted)
-                }
-                .padding(.horizontal, 8)
-                .frame(height: 26)
-                .background(LoftPalette.inset.opacity(0.85), in: .rect(cornerRadius: 8, style: .continuous))
-            }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
+                ),
+                width: 172,
+                compact: true,
+                height: 28
+            )
         } else {
             Text(activeCommand.joined(separator: " "))
                 .font(.system(size: 11, weight: .medium, design: .monospaced))
                 .foregroundStyle(LoftPalette.detail)
                 .padding(.horizontal, 8)
-                .frame(height: 26)
-                .background(LoftPalette.inset.opacity(0.65), in: .rect(cornerRadius: 8, style: .continuous))
+                .frame(height: 28)
+                .background(LoftPalette.surface.opacity(0.75), in: .rect(cornerRadius: 9, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(LoftPalette.edge, lineWidth: 0.7)
+                }
                 .fixedSize()
         }
     }
