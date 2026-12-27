@@ -4,7 +4,7 @@
 
 /// Shared library metadata for LoftCore.
 public enum LoftCoreInfo {
-    public static let version = "0.3.1"
+    public static let version = "0.3.2"
 
     public static func formattedBanner() -> String {
         "loft \(version)"
