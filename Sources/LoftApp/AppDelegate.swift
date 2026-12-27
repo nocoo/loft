@@ -47,6 +47,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if let icon = BrandLogoImage.shared {
+            NSApplication.shared.applicationIconImage = icon
+        }
         NotificationService.shared.requestPermissionIfNeeded()
         viewModel.onAlertTriggered = { alert in
             NotificationService.shared.deliver(alert: alert)

@@ -32,14 +32,14 @@ struct AboutPageView: View {
                 Circle()
                     .fill(
                         RadialGradient(
-                            colors: [LoftPalette.accent.opacity(0.32), .clear],
+                            colors: [LoftPalette.accent.opacity(0.24), .clear],
                             center: .center,
                             startRadius: 8,
                             endRadius: 68
                         )
                     )
                     .frame(width: 128, height: 128)
-                BrandLogoView(size: 92)
+                BrandLogoView(size: 96)
             }
             VStack(alignment: .leading, spacing: 8) {
                 Text("Loft")

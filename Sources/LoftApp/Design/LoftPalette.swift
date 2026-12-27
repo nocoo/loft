@@ -56,90 +56,57 @@ enum LoftPalette {
     }
 }
 
+@MainActor
+enum BrandLogoImage {
+    static let shared: NSImage? = load()
+
+    private static func load() -> NSImage? {
+        if let url = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
+           let image = NSImage(contentsOf: url) {
+            return image
+        }
+        if Bundle.main.bundleURL.pathExtension == "app" {
+            return NSApplication.shared.applicationIconImage
+        }
+        var dir = Bundle.main.bundleURL
+        for _ in 0..<6 {
+            let candidate = dir.appendingPathComponent("assets/brand/icon.png")
+            if let image = NSImage(contentsOf: candidate) {
+                return image
+            }
+            let parent = dir.deletingLastPathComponent()
+            if parent.path == dir.path { break }
+            dir = parent
+        }
+        return nil
+    }
+}
+
 struct BrandLogoView: View {
     let size: CGFloat
 
-    private struct PlateSpec {
-        let cy: CGFloat
-        let top: Color
-        let bottom: Color
-    }
-
     var body: some View {
-        let radius = size * 0.225
-        Canvas { context, canvasSize in
-            let rect = CGRect(origin: .zero, size: canvasSize)
-            let bg = Gradient(colors: [
-                Color(red: 0.09, green: 0.15, blue: 0.21),
-                Color(red: 0.05, green: 0.08, blue: 0.11)
-            ])
-            context.fill(
-                Path(roundedRect: rect, cornerRadius: radius),
-                with: .linearGradient(bg, startPoint: .zero, endPoint: CGPoint(x: rect.maxX, y: rect.maxY))
-            )
-            let glow = Gradient(colors: [Color.teal.opacity(0.35), .clear])
-            context.fill(
-                Path(ellipseIn: rect.insetBy(dx: size * 0.06, dy: size * 0.06)),
-                with: .radialGradient(
-                    glow,
-                    center: CGPoint(x: size * 0.5, y: size * 0.45),
-                    startRadius: 0,
-                    endRadius: size * 0.48
-                )
-            )
-            let plates = [
-                PlateSpec(
-                    cy: 0.64,
-                    top: Color(red: 0.08, green: 0.44, blue: 0.40),
-                    bottom: Color(red: 0.06, green: 0.30, blue: 0.36)
-                ),
-                PlateSpec(
-                    cy: 0.50,
-                    top: Color(red: 0.18, green: 0.83, blue: 0.75),
-                    bottom: Color(red: 0.05, green: 0.58, blue: 0.53)
-                ),
-                PlateSpec(
-                    cy: 0.36,
-                    top: Color(red: 0.62, green: 0.96, blue: 0.89),
-                    bottom: Color(red: 0.36, green: 0.91, blue: 0.83)
-                )
-            ]
-            for plate in plates {
-                let path = diamond(in: canvasSize, cy: plate.cy)
-                let fill = Gradient(colors: [plate.top, plate.bottom])
-                context.fill(
-                    path,
-                    with: .linearGradient(
-                        fill,
-                        startPoint: CGPoint(x: size * 0.25, y: size * (plate.cy - 0.12)),
-                        endPoint: CGPoint(x: size * 0.75, y: size * (plate.cy + 0.12))
+        Group {
+            if let image = BrandLogoImage.shared {
+                Image(nsImage: image)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+            } else {
+                Image(systemName: "square.stack.3d.up.fill")
+                    .resizable()
+                    .scaledToFit()
+                    .padding(size * 0.2)
+                    .foregroundStyle(LoftPalette.accent)
+                    .background(
+                        LoftPalette.surface,
+                        in: .rect(cornerRadius: size * 0.225, style: .continuous)
                     )
-                )
-                context.stroke(path, with: .color(.white.opacity(0.34)), lineWidth: max(0.6, size * 0.018))
             }
         }
         .frame(width: size, height: size)
-        .clipShape(.rect(cornerRadius: radius, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: radius, style: .continuous)
-                .strokeBorder(.white.opacity(0.18), lineWidth: 0.7)
-        }
-        .shadow(color: .black.opacity(0.18), radius: max(2, size * 0.08), y: max(1, size * 0.04))
+        .shadow(color: .black.opacity(0.18), radius: max(2, size * 0.07), y: max(1, size * 0.035))
         .accessibilityHidden(true)
-    }
-
-    private func diamond(in canvas: CGSize, cy: CGFloat) -> Path {
-        let midX = canvas.width * 0.5
-        let midY = canvas.height * cy
-        let halfW = canvas.width * 0.28
-        let halfH = canvas.height * 0.14
-        var path = Path()
-        path.move(to: CGPoint(x: midX, y: midY - halfH))
-        path.addLine(to: CGPoint(x: midX + halfW, y: midY))
-        path.addLine(to: CGPoint(x: midX, y: midY + halfH))
-        path.addLine(to: CGPoint(x: midX - halfW, y: midY))
-        path.closeSubpath()
-        return path
     }
 }
 

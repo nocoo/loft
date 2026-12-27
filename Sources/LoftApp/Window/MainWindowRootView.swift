@@ -221,7 +221,7 @@ private struct WorkspaceSidebar: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 10) {
-                BrandLogoView(size: 32)
+                BrandLogoView(size: 34)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Loft").font(.system(size: 18, weight: .bold))
                     Text("v\(LoftCoreInfo.version)")
