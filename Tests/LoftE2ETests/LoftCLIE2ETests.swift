@@ -77,7 +77,36 @@ private enum LoftE2EHarness {
         return E2EResult(code: proc.terminationStatus, out: out, err: err)
     }
 
+    static func resolveUserPythonPath() throws -> String {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        proc.arguments = ["-c", "import os, sys; print(os.path.realpath(sys.executable))"]
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = FileHandle.nullDevice
+        proc.standardInput = FileHandle.nullDevice
+        try proc.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        let path = (String(data: data, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard proc.terminationStatus == 0, !path.isEmpty, FileManager.default.isExecutableFile(atPath: path) else {
+            throw NSError(domain: "LoftE2E", code: 2, userInfo: [NSLocalizedDescriptionKey: "python3 unavailable"])
+        }
+        return path
+    }
+
+    static func waitForLogOutput(service: String, needle: String, configDir: String, timeout: TimeInterval = 5) throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            let res = try runLoft(["logs", service, "-n", "10", "--json"], configDir: configDir)
+            if res.code == 0, res.out.contains(needle) { return }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        XCTFail("Timed out waiting for '\(needle)' in logs for '\(service)'")
+    }
+
     static func spawnDetachedListener(portFile: URL, ignoreTerm: Bool) throws -> (pid: Int32, port: Int) {
+        let pythonPath = try resolveUserPythonPath()
         let script = """
         import os, signal, socket, time
         if os.fork() > 0:
@@ -95,7 +124,7 @@ private enum LoftE2EHarness {
             time.sleep(0.2)
         """
         let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        proc.executableURL = URL(fileURLWithPath: pythonPath)
         proc.arguments = ["-c", script]
         proc.standardOutput = FileHandle.nullDevice
         proc.standardError = FileHandle.nullDevice
@@ -173,13 +202,14 @@ final class LoftCLIModeAJourneyE2ETests: XCTestCase {
         let badDoc = try LoftE2EHarness.runLoft(["doctor", "--json"], configDir: longDir)
         XCTAssertTrue(badDoc.out.contains("\"socketPathValid\" : false"))
 
+        let pythonPath = try LoftE2EHarness.resolveUserPythonPath()
         let add = try LoftE2EHarness.runLoft([
             "add", "--id", "sleeper", "--cwd", tmpDir.path, "--json",
-            "--", "/usr/bin/python3", "-c", "import time; print('ready', flush=True); time.sleep(30)"
+            "--", pythonPath, "-c", "import time; print('ready', flush=True); time.sleep(30)"
         ], configDir: tmpDir.path)
         XCTAssertEqual(add.code, 0)
         XCTAssertEqual(try LoftE2EHarness.runLoft([
-            "add", "--id", "sleeper", "--cwd", tmpDir.path, "--json", "--", "/usr/bin/python3"
+            "add", "--id", "sleeper", "--cwd", tmpDir.path, "--json", "--", pythonPath
         ], configDir: tmpDir.path).code, 2)
 
         let start = try LoftE2EHarness.runLoft(["start", "sleeper", "--json"], configDir: tmpDir.path)
@@ -189,11 +219,7 @@ final class LoftCLIModeAJourneyE2ETests: XCTestCase {
         XCTAssertGreaterThan(childPID, 0)
         defer { if childPID > 0 { _ = Darwin.kill(childPID, SIGKILL) } }
 
-        Thread.sleep(forTimeInterval: 0.2)
-        XCTAssertEqual(
-            try LoftE2EHarness.runLoft(["logs", "sleeper", "-n", "10", "--json"], configDir: tmpDir.path).code,
-            0
-        )
+        try LoftE2EHarness.waitForLogOutput(service: "sleeper", needle: "ready", configDir: tmpDir.path)
         XCTAssertEqual(try LoftE2EHarness.runLoft(["stop", "id:sleeper", "--json"], configDir: tmpDir.path).code, 0)
         XCTAssertEqual(
             try LoftE2EHarness.runLoft(["rm", "sleeper", "--yes", "--json"], configDir: tmpDir.path).code,
@@ -249,9 +275,10 @@ final class LoftCLISavePromoteAndKillE2ETests: XCTestCase {
         XCTAssertEqual(dryProm.code, 0)
         XCTAssertTrue(dryProm.out.contains("com.loft.service.savedsvc"))
 
+        let pythonPath = try LoftE2EHarness.resolveUserPythonPath()
         XCTAssertEqual(try LoftE2EHarness.runLoft([
             "add", "--id", "conflict", "--cwd", tmpDir.path, "--port", "\(holder.port)", "--json",
-            "--", "/usr/bin/python3", "-c", "import time; time.sleep(5)"
+            "--", pythonPath, "-c", "import time; time.sleep(5)"
         ], configDir: tmpDir.path).code, 0)
         XCTAssertEqual(try LoftE2EHarness.runLoft(["start", "conflict", "--json"], configDir: tmpDir.path).code, 5)
         XCTAssertEqual(try LoftE2EHarness.runLoft(["restart", "conflict", "--json"], configDir: tmpDir.path).code, 5)
